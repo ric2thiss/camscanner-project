@@ -42,7 +42,7 @@ try {
   await click("[title=Rotate]");
   await p.waitForSelector("canvas");
   await click("[title=Crop]");
-  const r = await p.locator("canvas").boundingBox();
+  const r = await p.locator("#preview canvas").boundingBox();
   await p.mouse.move(r.x + 5, r.y + 5);
   await p.mouse.down();
   await p.mouse.move(r.x + r.width - 5, r.y + r.height - 5);
