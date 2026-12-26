@@ -4,6 +4,15 @@ const browser = await chromium.launch();
 try {
   const sender = await browser.newPage(),
     receiver = await browser.newPage();
+  await sender.addInitScript(() => {
+    const Socket = window.WebSocket;
+    window.WebSocket = class extends Socket {
+      constructor(...args) {
+        super(...args);
+        if (this.url.includes("peerjs.com")) window.testSocket = this;
+      }
+    };
+  });
   const url = process.env.SCAN_URL || "http://localhost:5173/";
   for (const p of [sender, receiver]) {
     p.setDefaultTimeout(20000);
@@ -32,6 +41,8 @@ try {
     .getByLabel("Share link", { exact: true })
     .inputValue();
   const code = await sender.locator(".transfer-code").innerText();
+  await sender.evaluate(() => window.testSocket.close());
+  await sender.getByText(/Reconnecting…/).waitFor();
   await receiver.goto(link);
   await receiver.waitForFunction(
     () => document.querySelector("#count").innerText === "2",
@@ -51,6 +62,16 @@ try {
   await receiver.getByRole("button", { name: /Download .*pdf/ }).click();
   assert.equal((await download).suggestedFilename(), "Untitled scan.pdf");
   console.log("Link and code passed");
+  await sender.getByRole("button",{name:"Stop sharing"}).click();
+  await receiver.reload();
+  await receiver.goto(link);
+  await receiver.getByText(/Looking for the sender again/).waitFor();
+  await receiver
+    .getByRole("button", { name: "Try again" })
+    .waitFor({ timeout: 45000 });
+  await receiver.getByText("Enter another code").click();
+  await receiver.getByLabel("Share code").waitFor();
+  console.log("Closed sender and recovery controls passed");
 } finally {
   await browser.close();
 }
