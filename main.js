@@ -217,7 +217,8 @@ function add(source, w, h, expected) {
   ctx.fillStyle = "white";
   ctx.fillRect(0, 0, c.width, c.height);
   ctx.drawImage(source, 0, 0, c.width, c.height);
-  const edges = detect(c);
+  const shape = {};
+  const edges = detect(c, shape);
   if (
     expected &&
     (!edges ||
@@ -232,7 +233,10 @@ function add(source, w, h, expected) {
     return false;
   const original = c.toDataURL("image/jpeg", 0.95);
   project.pages.push({
-    src: edges ? straighten(c, edges).toDataURL("image/jpeg", 0.95) : original,
+    src: edges
+      ? straighten(c, edges, shape.edgePoints).toDataURL("image/jpeg", 0.95)
+      : original,
+    edgePoints: shape.edgePoints,
     original: edges ? original : undefined,
     corners: edges,
     turn: 0,
@@ -370,13 +374,27 @@ async function camera() {
         absentSince = 0;
       }
       lastTick = now;
-      const edges = detect(v);
+      const shape = {};
+      const edges = detect(v, shape);
       overlay.width = v.videoWidth;
       overlay.height = v.videoHeight;
       if (edges) {
         const pen = overlay.getContext("2d");
         pen.beginPath();
-        for (const point of edges) pen.lineTo(...point);
+        edges.forEach(([x, y], i) => {
+          pen.lineTo(x, y);
+          if (!shape.edgePoints) return;
+          const [u, v] = edges[(i + 1) % 4],
+            curve = edgeCurve(shape.edgePoints[i]);
+          for (let k = 1; k < 48; k++) {
+            const t = k / 48,
+              d = curve(t);
+            pen.lineTo(
+              x + (u - x) * t - (v - y) * d,
+              y + (v - y) * t + (u - x) * d,
+            );
+          }
+        });
         pen.closePath();
         pen.strokeStyle = "#00edac";
         pen.lineWidth = overlay.width / 115;

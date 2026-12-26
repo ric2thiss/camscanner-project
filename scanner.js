@@ -35,7 +35,47 @@ function corners(points) {
   return hull.slice(start).concat(hull.slice(0, start));
 }
 
-export function detect(source) {
+// Search perpendicular to each chord for the outside of this connected
+// component. Starting outside keeps printed lines from becoming page edges.
+function traceSide(a, b, depth, mask, gray, w, h) {
+  const length = distance(a, b),
+    dx = b[0] - a[0],
+    dy = b[1] - a[1];
+  const radius = Math.floor(Math.min(depth * 0.22, length * 0.24));
+  const samples = [];
+  for (let k = 1; k < 48; k++) {
+    const x = a[0] + (dx * k) / 48,
+      y = a[1] + (dy * k) / 48;
+    function at(d) {
+      const u = Math.round(x - (dy * d) / length),
+        v = Math.round(y + (dx * d) / length);
+      return u < 0 || u >= w || v < 0 || v >= h ? -1 : v * w + u;
+    }
+    for (let d = -radius; d <= radius; d++) {
+      if (mask[at(d)] !== 2) continue;
+      if (gray[at(d + 2)] - gray[at(d - 2)] > 12) samples.push([k, d]);
+      break;
+    }
+  }
+  if (samples.length < 26) return;
+  const knots = [];
+  for (let k = 8; k < 48; k += 8) {
+    const local = samples
+      .filter(([i]) => Math.abs(i - k) <= 3)
+      .map(([, d]) => d)
+      .sort((a, b) => a - b);
+    if (local.length < 3) return;
+    knots.push([k / 48, local[Math.floor(local.length / 2)] / length]);
+  }
+  const curve = edgeCurve(knots);
+  const support =
+    samples.filter(([k, d]) => Math.abs(d - curve(k / 48) * length) < 3)
+      .length / 47;
+  const curved = knots.filter(([, d]) => Math.abs(d) * length >= 2).length >= 2;
+  return { support, knots: curved ? knots : [[0.5, 0]], curved };
+}
+
+export function detect(source, result = {}) {
   const width = source.videoWidth || source.width,
     height = source.videoHeight || source.height;
   if (!width || !height) return;
@@ -88,27 +128,19 @@ export function detect(source) {
       if (!q || q.some(([x, y]) => x < 1 || y < 1 || x >= w - 1 || y >= h - 1))
         continue;
       const area = (cross(q[0], q[1], q[2]) + cross(q[0], q[2], q[3])) / 2;
-      if (size / area < 0.58 || size / area > 1.08) continue;
-      // Require a consistent brightness transition across all four sides.
-      let support = 1;
-      for (let i = 0; i < 4; i++) {
-        const a = q[i],
-          b = q[(i + 1) % 4],
-          len = distance(a, b);
-        const dx = b[0] - a[0],
-          dy = b[1] - a[1];
-        let hits = 0;
-        for (let k = 1; k < 20; k++) {
-          const read = (d) =>
-            gray[
-              Math.round(a[1] + (dy * k) / 20 + (dx * d) / len) * w +
-                Math.round(a[0] + (dx * k) / 20 - (dy * d) / len)
-            ];
-          if (read(4) - read(-4) > 12) hits++;
-        }
-        support = Math.min(support, hits / 19);
-      }
+      if (size / area < 0.5 || size / area > 1.35) continue;
+      for (let k = 0; k < size; k++) mask[queue[k]] = 2;
+      const sides = q.map((a, i) => {
+        const b = q[(i + 1) % 4];
+        return traceSide(a, b, area / distance(a, b), mask, gray, w, h);
+      });
+      for (let k = 0; k < size; k++) mask[queue[k]] = 0;
+      if (sides.some((s) => !s)) continue;
+      const support = Math.min(...sides.map((s) => s.support));
       if (support > 0.55 && area * support > score) {
+        result.edgePoints = sides.some((s) => s.curved)
+          ? sides.map((s) => s.knots)
+          : undefined;
         score = area * support;
         best = q.map(([x, y]) => [
           ((x + 0.5) * width) / w,
