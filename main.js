@@ -207,7 +207,9 @@ async function processPage(p) {
   return c;
 }
 import { detect, straighten, edgeCurve } from "./scanner.js";
-function add(source, w, h, expected) {
+import { splitBook, renderLeaf } from "./spread.js";
+let bookImport = false;
+function add(source, w, h, expected, book = false) {
   const scale = Math.min(1, 2600 / Math.max(w, h)),
     c = canvas(
       Math.max(1, Math.round(w * scale)),
@@ -217,7 +219,7 @@ function add(source, w, h, expected) {
   ctx.fillStyle = "white";
   ctx.fillRect(0, 0, c.width, c.height);
   ctx.drawImage(source, 0, 0, c.width, c.height);
-  const shape = {};
+  const shape = { book };
   const edges = detect(c, shape);
   if (
     expected &&
@@ -232,6 +234,24 @@ function add(source, w, h, expected) {
   )
     return false;
   const original = c.toDataURL("image/jpeg", 0.95);
+  if (book) {
+    const leaves = splitBook(c, edges, shape.edgePoints);
+    const pages = leaves.map((leaf) => ({
+      ...leaf,
+      original,
+      turn: 0,
+      filter: 0,
+      src: renderLeaf(c, leaf.corners, leaf.edgePoints, leaf.spine).toDataURL(
+        "image/jpeg",
+        0.95,
+      ),
+    }));
+    index = project.pages.length;
+    project.pages.push(...pages);
+    change();
+    notify("Two pages added · Adjust corners to refine the split");
+    return true;
+  }
   project.pages.push({
     src: edges
       ? straighten(c, edges, shape.edgePoints).toDataURL("image/jpeg", 0.95)
@@ -246,12 +266,12 @@ function add(source, w, h, expected) {
   change();
   return !!edges;
 }
-async function ingest(files) {
+async function ingest(files, book = false) {
   for (const f of files) {
     const url = URL.createObjectURL(f);
     try {
       const im = await decode(url);
-      add(im, im.width, im.height);
+      add(im, im.width, im.height, undefined, book);
     } catch {
       notify("Could not read " + f.name);
     } finally {
@@ -260,10 +280,14 @@ async function ingest(files) {
   }
 }
 $("images").onchange = (e) => {
-  ingest([...e.target.files]);
+  ingest([...e.target.files], bookImport);
   e.target.value = "";
 };
-$("importBtn").onclick = () => $("images").click();
+function pickImages(book = false) {
+  bookImport = book;
+  $("images").click();
+}
+$("importBtn").onclick = () => pickImages();
 window.ondragover = (e) => e.preventDefault();
 window.ondrop = (e) => {
   e.preventDefault();
@@ -272,19 +296,30 @@ window.ondrop = (e) => {
 $("plus").onclick = () => {
   popup("Add pages");
   action(modal, "Open camera", camera, "primary", "camera");
+  action(modal, "Scan open book", () => camera(true), "outline", "files");
   action(
     modal,
     "Import images",
     () => {
       modal.close();
-      $("images").click();
+      pickImages();
     },
     "outline",
     "image-plus",
   );
+  action(
+    modal,
+    "Import open book",
+    () => {
+      modal.close();
+      pickImages(true);
+    },
+    "outline",
+    "files",
+  );
   paint();
 };
-async function camera() {
+async function camera(startBook = false) {
   popup("Camera");
   const v = document.createElement("video");
   v.playsInline = true;
@@ -311,10 +346,19 @@ async function camera() {
     return input;
   }
   const auto = option("Auto capture", true),
+    book = option("Book mode", startBook),
     batch = option("Multiple pages", false);
+  const instructions = document.createElement("p");
+  instructions.hidden = !startBook;
+  instructions.textContent =
+    "Frame both pages side by side with the spine vertical. Each scan adds two pages.";
+  book.onchange = () => {
+    instructions.hidden = !book.checked;
+    reset();
+  };
   const progress = document.createElement("progress");
   progress.max = 1000;
-  modal.append(frame, options, hint, progress);
+  modal.append(frame, options, instructions, hint, progress);
   let anchor,
     started,
     lastTime = -1,
@@ -341,6 +385,7 @@ async function camera() {
       v.videoWidth,
       v.videoHeight,
       automatic ? anchor : undefined,
+      book.checked,
     );
     reset();
     shoot.disabled = true;
@@ -358,7 +403,9 @@ async function camera() {
     }
     waiting = true;
     absentSince = 0;
-    hint.textContent = "Page saved. Remove it before adding the next page.";
+    hint.textContent = book.checked
+      ? "Two pages saved. Move the book out of frame before the next spread."
+      : "Page saved. Remove it before adding the next page.";
     done.textContent = "Done (" + project.pages.length + " pages)";
   }
   function track() {
@@ -374,7 +421,7 @@ async function camera() {
         absentSince = 0;
       }
       lastTick = now;
-      const shape = {};
+      const shape = { book: book.checked };
       const edges = detect(v, shape);
       overlay.width = v.videoWidth;
       overlay.height = v.videoHeight;
@@ -413,9 +460,11 @@ async function camera() {
         }
       } else if (!edges) {
         reset();
-        hint.textContent = batch.checked
-          ? "Ready for the next page · Tap Capture page to set corners manually."
-          : "No edges detected. Tap Capture page to set corners manually.";
+        hint.textContent = book.checked
+          ? "Frame both pages and tap Capture page to split the spread."
+          : batch.checked
+            ? "Ready for the next page · Tap Capture page to set corners manually."
+            : "No edges detected. Tap Capture page to set corners manually.";
       } else {
         if (
           !anchor ||
@@ -468,13 +517,14 @@ async function camera() {
       "Take or choose photo",
       () => {
         modal.close();
-        $("images").click();
+        pickImages(book.checked);
       },
       "primary",
     );
   }
 }
-$("camera").onclick = camera;
+$("camera").onclick = () => camera();
+$("openBook").onclick = () => camera(true);
 async function render() {
   const token = ++revision,
     list = $("pages"),
@@ -532,7 +582,7 @@ async function render() {
     pages.splice(index, 0, p);
     change();
   }
-  tool("Scan next page", "camera", camera);
+  tool("Scan next page", "camera", () => camera(Boolean(p.spine)));
   tool("Move earlier", "arrow-left", () => move(-1)).disabled = index === 0;
   tool("Move later", "arrow-right", () => move(1)).disabled =
     index === pages.length - 1;
@@ -558,6 +608,7 @@ async function render() {
       delete p.corners;
       delete p.bends;
       delete p.edgePoints;
+      delete p.spine;
     }
     delete p.rect;
     change();
@@ -712,10 +763,11 @@ async function adjustCorners(p) {
     "Apply corners",
     () => {
       if (!valid(points)) return;
-      const result = straighten(
+      const result = renderLeaf(
         source,
         points,
         curved ? edges : undefined,
+        p.spine,
       ).toDataURL("image/jpeg", 0.95);
       delete p.bends;
       p.edgePoints = curved ? edges : undefined;

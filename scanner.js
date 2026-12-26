@@ -94,6 +94,18 @@ export function detect(source, result = {}) {
     score = 0;
   for (const level of [225, 195, 165, 135, 105, 75]) {
     const mask = gray.map((v) => (v >= level ? 1 : 0));
+    // Join pages separated by a narrow dark gutter for the outer contour only.
+    if (result.book) {
+      for (let y = 0; y < h; y++) {
+        let last = -w;
+        for (let x = 0; x < w; x++)
+          if (mask[y * w + x]) {
+            if (x - last < w * 0.095 && x - last > 1)
+              mask.fill(1, y * w + last + 1, y * w + x);
+            last = x;
+          }
+      }
+    }
     for (let seed = 0; seed < n; seed++) {
       if (!mask[seed]) continue;
       let size = 1;

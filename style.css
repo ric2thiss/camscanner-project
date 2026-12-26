@@ -663,3 +663,8 @@ video {
     0 0 0 3px #205bfe,
     0 1px 7px #0008;
 }
+#openBook {
+  margin: 4px auto;
+  color: var(--blue);
+  height: 36px;
+}
