@@ -1,0 +1,172 @@
+// Work on a small frame for tracking, then resample the original only on capture.
+const sample = document.createElement("canvas");
+const context = sample.getContext("2d", { willReadFrequently: true });
+const cross = ([x, y], [u, v], [s, t]) => (u - x) * (t - y) - (v - y) * (s - x);
+const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+function corners(points) {
+  points.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  function half(list) {
+    const out = [];
+    for (const p of list) {
+      while (
+        out.length > 1 &&
+        cross(out[out.length - 2], out[out.length - 1], p) <= 0
+      )
+        out.pop();
+      out.push(p);
+    }
+    out.pop();
+    return out;
+  }
+  const hull = half(points).concat(half(points.reverse()));
+  while (hull.length > 4) {
+    const areas = hull.map((p, i) =>
+      cross(
+        hull[(i + hull.length - 1) % hull.length],
+        p,
+        hull[(i + 1) % hull.length],
+      ),
+    );
+    hull.splice(areas.indexOf(Math.min(...areas)), 1);
+  }
+  if (hull.length !== 4) return;
+  const sums = hull.map(([x, y]) => x + y);
+  const start = sums.indexOf(Math.min(...sums));
+  return hull.slice(start).concat(hull.slice(0, start));
+}
+
+export function detect(source) {
+  const width = source.videoWidth || source.width,
+    height = source.videoHeight || source.height;
+  if (!width || !height) return;
+  const scale = 360 / Math.max(width, height);
+  const w = (sample.width = Math.round(width * scale)),
+    h = (sample.height = Math.round(height * scale));
+  if (Math.min(w, h) < 30) return;
+  context.drawImage(source, 0, 0, w, h);
+  const pixels = context.getImageData(0, 0, w, h).data,
+    n = w * h;
+  const gray = new Uint8Array(n),
+    queue = new Int32Array(n);
+  for (let i = 0; i < n; i++)
+    gray[i] = (pixels[4 * i] + 2 * pixels[4 * i + 1] + pixels[4 * i + 2]) / 4;
+  let best,
+    score = 0;
+  for (const level of [225, 195, 165, 135, 105, 75]) {
+    const mask = gray.map((v) => (v >= level ? 1 : 0));
+    for (let seed = 0; seed < n; seed++) {
+      if (!mask[seed]) continue;
+      let size = 1;
+      queue[0] = seed;
+      mask[seed] = 0;
+      for (let k = 0; k < size; k++) {
+        const i = queue[k];
+        for (const j of [i - w, i + w, i - 1, i + 1]) {
+          if (
+            !mask[j] ||
+            (j === i - 1 && i % w === 0) ||
+            (j === i + 1 && j % w === 0)
+          )
+            continue;
+          mask[j] = 0;
+          queue[size++] = j;
+        }
+      }
+      if (size < n * 0.08 || size > n * 0.96) continue;
+      const left = new Int32Array(h).fill(w),
+        right = new Int32Array(h).fill(-1);
+      for (let k = 0; k < size; k++) {
+        const x = queue[k] % w,
+          y = Math.floor(queue[k] / w);
+        left[y] = Math.min(left[y], x);
+        right[y] = Math.max(right[y], x);
+      }
+      const points = [];
+      for (let y = 0; y < h; y++)
+        if (right[y] >= 0) points.push([left[y], y], [right[y], y]);
+      const q = corners(points);
+      if (!q || q.some(([x, y]) => x < 1 || y < 1 || x >= w - 1 || y >= h - 1))
+        continue;
+      const area = (cross(q[0], q[1], q[2]) + cross(q[0], q[2], q[3])) / 2;
+      if (size / area < 0.58 || size / area > 1.08) continue;
+      // Require a consistent brightness transition across all four sides.
+      let support = 1;
+      for (let i = 0; i < 4; i++) {
+        const a = q[i],
+          b = q[(i + 1) % 4],
+          len = distance(a, b);
+        const dx = b[0] - a[0],
+          dy = b[1] - a[1];
+        let hits = 0;
+        for (let k = 1; k < 20; k++) {
+          const read = (d) =>
+            gray[
+              Math.round(a[1] + (dy * k) / 20 + (dx * d) / len) * w +
+                Math.round(a[0] + (dx * k) / 20 - (dy * d) / len)
+            ];
+          if (read(4) - read(-4) > 12) hits++;
+        }
+        support = Math.min(support, hits / 19);
+      }
+      if (support > 0.55 && area * support > score) {
+        score = area * support;
+        best = q.map(([x, y]) => [
+          ((x + 0.5) * width) / w,
+          ((y + 0.5) * height) / h,
+        ]);
+      }
+    }
+  }
+  return best;
+}
+
+// Project the unit square onto the detected quadrilateral with a homography.
+export function straighten(source, q) {
+  const [a, b, c, d] = q;
+  const w = Math.round(Math.max(distance(a, b), distance(d, c)));
+  const h = Math.round(Math.max(distance(a, d), distance(b, c)));
+  const delta = [a[0] - b[0] + c[0] - d[0], a[1] - b[1] + c[1] - d[1]];
+  const det = cross(c, b, d);
+  const g = (delta[0] * (d[1] - c[1]) - delta[1] * (d[0] - c[0])) / det;
+  const j = ((b[0] - c[0]) * delta[1] - (b[1] - c[1]) * delta[0]) / det;
+  const sw = source.width,
+    sh = source.height;
+  const input = source.getContext("2d").getImageData(0, 0, sw, sh).data;
+  const out = document.createElement("canvas");
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext("2d"),
+    image = ctx.createImageData(w, h),
+    pixels = image.data;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const u = 0.005 + (0.99 * x) / w,
+        v = 0.005 + (0.99 * y) / h;
+      const divisor = 1 + g * u + j * v;
+      const s = (1 - u - v) / divisor,
+        t = ((1 + g) * u) / divisor,
+        r = ((1 + j) * v) / divisor;
+      const X = Math.min(
+        sw - 1.001,
+        Math.max(0, a[0] * s + b[0] * t + d[0] * r - 0.5),
+      );
+      const Y = Math.min(
+        sh - 1.001,
+        Math.max(0, a[1] * s + b[1] * t + d[1] * r - 0.5),
+      );
+      const fx = X % 1,
+        fy = Y % 1,
+        offset = 4 * (Math.floor(Y) * sw + Math.floor(X)),
+        target = 4 * (y * w + x);
+      for (let k = 0; k < 3; k++) {
+        const i = offset + k,
+          m = i + 4 * sw;
+        pixels[target + k] =
+          (1 - fy) * ((1 - fx) * input[i] + fx * input[i + 4]) +
+          fy * ((1 - fx) * input[m] + fx * input[m + 4]);
+      }
+      pixels[target + 3] = 255;
+    }
+  ctx.putImageData(image, 0, 0);
+  return out;
+}

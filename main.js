@@ -206,6 +206,7 @@ async function processPage(p) {
   }
   return c;
 }
+import { detect, straighten } from "./scanner.js";
 function add(source, w, h) {
   const scale = Math.min(1, 2600 / Math.max(w, h)),
     c = canvas(
@@ -216,13 +217,17 @@ function add(source, w, h) {
   ctx.fillStyle = "white";
   ctx.fillRect(0, 0, c.width, c.height);
   ctx.drawImage(source, 0, 0, c.width, c.height);
+  const edges = detect(c);
+  const original = c.toDataURL("image/jpeg", 0.95);
   project.pages.push({
-    src: c.toDataURL("image/jpeg", 0.95),
+    src: edges ? straighten(c, edges).toDataURL("image/jpeg", 0.95) : original,
+    original: edges ? original : undefined,
     turn: 0,
     filter: 0,
   });
   index = project.pages.length - 1;
   change();
+  return !!edges;
 }
 async function ingest(files) {
   for (const f of files) {
@@ -268,13 +273,51 @@ async function camera() {
   v.playsInline = true;
   v.muted = true;
   v.autoplay = true;
-  modal.append(v);
+  const frame = document.createElement("div"),
+    hint = document.createElement("p");
+  frame.style.cssText =
+    "position:relative;width:fit-content;max-width:100%;margin:auto";
+  v.style.cssText = "display:block;max-width:100%;width:auto";
+  const overlay = canvas(1, 1);
+  overlay.style.cssText =
+    "position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
+  frame.append(v, overlay);
+  modal.append(frame, hint);
+  let feedbackUntil = 0;
+  function track() {
+    if (!v.isConnected || !modal.open) return;
+    if (v.readyState >= 2) {
+      const edges = detect(v);
+      overlay.width = v.videoWidth;
+      overlay.height = v.videoHeight;
+      if (edges) {
+        const pen = overlay.getContext("2d");
+        pen.beginPath();
+        for (const point of edges) pen.lineTo(...point);
+        pen.closePath();
+        pen.strokeStyle = "#00edac";
+        pen.lineWidth = overlay.width / 115;
+        pen.fillStyle = "#00edac22";
+        pen.fill();
+        pen.stroke();
+      }
+      if (Date.now() > feedbackUntil)
+        hint.textContent = edges
+          ? "Edges detected · Hold steady"
+          : "Show all four corners against a darker surface.";
+    }
+    setTimeout(track, 135);
+  }
   const shoot = action(
     modal,
     "Capture page",
     () => {
       if (v.videoWidth) {
-        add(v, v.videoWidth, v.videoHeight);
+        const found = add(v, v.videoWidth, v.videoHeight);
+        hint.textContent = found
+          ? "Page cropped and straightened"
+          : "Full photo saved · Crop manually if needed";
+        feedbackUntil = Date.now() + 1500;
         done.textContent = "Done (" + project.pages.length + " pages)";
         v.animate([{ opacity: 0.3 }, { opacity: 1 }], 200);
       }
@@ -300,6 +343,7 @@ async function camera() {
     stream = feed;
     v.srcObject = feed;
     await v.play();
+    track();
     shoot.disabled = false;
   } catch {
     if (!v.isConnected || !modal.open) return;
@@ -387,6 +431,10 @@ async function render() {
   cropBtn.disabled = true;
   tool("Reset page", "undo-2", () => {
     p.turn = p.filter = 0;
+    if (p.original) {
+      p.src = p.original;
+      delete p.original;
+    }
     delete p.rect;
     change();
   });
@@ -594,6 +642,14 @@ $("file").onchange = async (e) => {
       )
         throw Error();
       delete page.thumb;
+      if (page.original !== undefined) {
+        if (
+          typeof page.original !== "string" ||
+          !page.original.startsWith("data:image/jpeg;base64,")
+        )
+          throw Error();
+        await decode(page.original);
+      }
       const im = await decode(page.src),
         r = page.rect;
       if (
