@@ -690,3 +690,18 @@ video {
 .spine-tools button {
   flex: 1;
 }
+@media (max-width: 760px) {
+  #share span {
+    display: none;
+  }
+}
+.transfer-code {
+  font: bold 18px monospace;
+  text-align: center;
+  letter-spacing: 1px;
+  user-select: all;
+}
+.transfer-field {
+  font-size: 16px;
+  cursor: text;
+}

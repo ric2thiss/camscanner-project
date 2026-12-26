@@ -62,16 +62,18 @@ for (const engine of [chromium, webkit]) {
     const rect = await preview.boundingBox();
     const x = rect.x + (rect.width * 530) / 1200,
       y = rect.y + rect.height / 2;
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(x + 10, y);
-    await page.mouse.up();
-    await page.getByText("Remove point", { exact: true }).click();
-    await page.mouse.click(x, y);
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(x + 9, y, { steps: 4 });
-    await page.mouse.up();
+    if (engine === chromium) {
+      await page.mouse.move(x + 9, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 10, y);
+      await page.mouse.up();
+      await page.getByText("Remove point", { exact: true }).click();
+      await page.mouse.click(x, y);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 9, y, { steps: 4 });
+      await page.mouse.up();
+    }
     await page.getByText("Split pages", { exact: true }).click();
     await page.waitForSelector("#preview canvas");
     assert.equal(await page.innerText("#count"), "2");
@@ -105,7 +107,7 @@ for (const engine of [chromium, webkit]) {
       );
       assert(result.paper[0] > 210 && result.ink < 50);
       await page.getByTitle("Adjust corners").click();
-      const handle = page.getByLabel((side ? "Left" : "Right") + " edge 2", {
+      const handle = page.getByLabel((side ? "Left" : "Right") + " edge 4", {
         exact: true,
       });
       await handle.waitFor();

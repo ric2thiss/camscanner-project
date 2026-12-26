@@ -59,6 +59,49 @@ export function splitBook(source, quad, edges, manual) {
       }
     }
   if (best < 12) top = bottom = 0.5;
+  // Track a continuous dark valley across rows. Penalize jumps between
+  // neighboring rows so isolated print does not pull the path off the fold.
+  const track = [];
+  let scores = new Float32Array(401);
+  for (const { v, row, paper } of rows) {
+    const next = new Float32Array(401).fill(-Infinity),
+      prev = new Int16Array(401);
+    const center = 400 * (top + (bottom - top) * v);
+    for (let x = 85; x <= 315; x++) {
+      const shade = (row[x - 1] + row[x] * 2 + row[x + 1]) / 4;
+      const shoulders = Math.min(row[x - 21], row[x + 21]);
+      let value = -Infinity;
+      for (let j = x - 6; j <= x + 6; j++) {
+        const candidate = scores[j] - 1.6 * (x - j) ** 2;
+        if (candidate > value) {
+          value = candidate;
+          prev[x] = j;
+        }
+      }
+      next[x] =
+        value +
+        Math.min(160, paper - shade) * 0.55 +
+        (shoulders - shade) * 0.45 -
+        0.16 * Math.abs(x - center);
+    }
+    scores = next;
+    track.push(prev);
+  }
+  let cursor = scores.indexOf(Math.max(...scores));
+  const path = [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    path[i] = cursor;
+    cursor = track[i][cursor];
+  }
+  const confidence = median(
+    rows.map(({ row, paper }, i) => paper - row[path[i]]),
+  );
+  if (confidence > 16) {
+    top =
+      (median(path.slice(0, 4)) - (0.14 * (path[8] - path[0])) / 0.128) / 400;
+    bottom =
+      (median(path.slice(-4)) + (0.14 * (path[50] - path[42])) / 0.128) / 400;
+  }
   // Trace the two leaves separately. Estimate the hidden tips of the
   // spine from nearby paper, where the shadow is lighter.
   function border(u, lower) {
@@ -89,6 +132,17 @@ export function splitBook(source, quad, edges, manual) {
   };
   const north = manual?.north ?? spineEnd(false),
     south = manual?.south ?? spineEnd(true);
+  const automatic = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875].map((t) => {
+    if (confidence <= 16) return [t, 0];
+    const i = Math.round((t - 0.1) / 0.016);
+    const u = median(path.slice(i - 1, i + 2)) / 400;
+    const [x, y] = mix(mix(a, b, u), mix(d, c, u), t);
+    const dx = south[0] - north[0],
+      dy = south[1] - north[1];
+    const offset =
+      ((y - north[1]) * dx - (x - north[0]) * dy) / (dx * dx + dy * dy);
+    return [t, Math.max(-0.25, Math.min(0.25, offset))];
+  });
   if (manual) {
     const fraction = ([x, y], [u, v], [s, t]) =>
       ((x - u) * (s - u) + (y - v) * (t - v)) / ((s - u) ** 2 + (t - v) ** 2);
@@ -102,7 +156,7 @@ export function splitBook(source, quad, edges, manual) {
     const knots = [[], [], [], []];
     const outer = side ? 1 : 3;
     knots[outer] = edges?.[outer] || [[0.5, 0]];
-    const spine = manual?.knots ?? [[0.5, 0]];
+    const spine = manual?.knots ?? automatic;
     knots[side ? 3 : 1] = side
       ? spine.map(([t, k]) => [1 - t, -k]).reverse()
       : spine;
@@ -152,11 +206,7 @@ export function reviewSpine(source, quad, edges) {
   const init = () => {
     north = [...start];
     south = [...end];
-    knots = [
-      [0.25, 0],
-      [0.5, 0],
-      [0.75, 0],
-    ];
+    knots = initial.edgePoints[1].map((point) => [...point]);
     selected = drag = null;
     draw();
   };

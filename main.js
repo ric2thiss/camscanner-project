@@ -1,4 +1,5 @@
 import {
+  Share2,
   createIcons,
   ScanLine,
   FolderOpen,
@@ -27,6 +28,7 @@ import {
 } from "lucide";
 import { zipSync } from "fflate";
 const icons = {
+  Share2,
   ScanLine,
   FolderOpen,
   Pencil,
@@ -1303,3 +1305,18 @@ try {
   if (localStorage.theme) theme(localStorage.theme);
 } catch {}
 load(fresh());
+
+async function sharing(code) {
+  const { share } = await import("./share.js");
+  share({ modal, popup, action, project, processPage, decode, load, code });
+}
+$("share").onclick = () => sharing();
+function openLink() {
+  if (location.hash.startsWith("#receive=")) {
+    const code = location.hash.slice(9);
+    history.replaceState(null, "", location.pathname);
+    sharing(code);
+  }
+}
+window.addEventListener("hashchange", openLink);
+openLink();
