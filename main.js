@@ -207,7 +207,7 @@ async function processPage(p) {
   return c;
 }
 import { detect, straighten } from "./scanner.js";
-function add(source, w, h) {
+function add(source, w, h, expected) {
   const scale = Math.min(1, 2600 / Math.max(w, h)),
     c = canvas(
       Math.max(1, Math.round(w * scale)),
@@ -218,6 +218,18 @@ function add(source, w, h) {
   ctx.fillRect(0, 0, c.width, c.height);
   ctx.drawImage(source, 0, 0, c.width, c.height);
   const edges = detect(c);
+  if (
+    expected &&
+    (!edges ||
+      edges.some(
+        ([x, y], i) =>
+          Math.hypot(
+            x / c.width - expected[i][0] / w,
+            y / c.height - expected[i][1] / h,
+          ) > 0.035,
+      ))
+  )
+    return false;
   const original = c.toDataURL("image/jpeg", 0.95);
   project.pages.push({
     src: edges ? straighten(c, edges).toDataURL("image/jpeg", 0.95) : original,
@@ -282,11 +294,64 @@ async function camera() {
   overlay.style.cssText =
     "position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
   frame.append(v, overlay);
-  modal.append(frame, hint);
-  let feedbackUntil = 0;
+  const options = document.createElement("div");
+  options.className = "capture-options";
+  function option(label, checked) {
+    const wrap = document.createElement("label"),
+      input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = checked;
+    wrap.append(input, label);
+    options.append(wrap);
+    return input;
+  }
+  const auto = option("Auto capture", true),
+    batch = option("Multiple pages", false);
+  const progress = document.createElement("progress");
+  progress.max = 1000;
+  modal.append(frame, options, hint, progress);
+  let anchor,
+    started,
+    lastTime = -1,
+    lastTick = 0,
+    waiting = false,
+    absentSince = 0;
+  function reset() {
+    anchor = null;
+    progress.value = 0;
+  }
+  auto.onchange = batch.onchange = reset;
+  function capture() {
+    if (waiting || !anchor || !modal.open || !v.isConnected) return;
+    const found = add(v, v.videoWidth, v.videoHeight, anchor);
+    reset();
+    shoot.disabled = true;
+    if (!found) {
+      hint.textContent = "Page moved. Hold still to try again.";
+      return;
+    }
+    if (!batch.checked) {
+      modal.close();
+      return;
+    }
+    waiting = true;
+    absentSince = 0;
+    hint.textContent = "Page saved. Remove it before adding the next page.";
+    done.textContent = "Done (" + project.pages.length + " pages)";
+  }
   function track() {
     if (!v.isConnected || !modal.open) return;
-    if (v.readyState >= 2) {
+    if (document.hidden || v.readyState < 2 || v.paused) {
+      reset();
+      shoot.disabled = true;
+    } else if (v.currentTime !== lastTime) {
+      const now = performance.now();
+      lastTime = v.currentTime;
+      if (now - lastTick > 550) {
+        reset();
+        absentSince = 0;
+      }
+      lastTick = now;
       const edges = detect(v);
       overlay.width = v.videoWidth;
       overlay.height = v.videoHeight;
@@ -301,30 +366,40 @@ async function camera() {
         pen.fill();
         pen.stroke();
       }
-      if (Date.now() > feedbackUntil)
-        hint.textContent = edges
+      shoot.disabled = waiting || !edges;
+      if (waiting) {
+        if (edges) absentSince = 0;
+        else if (!absentSince) absentSince = now;
+        else if (now - absentSince >= 650) {
+          waiting = false;
+          absentSince = 0;
+          hint.textContent = "Ready for the next page";
+        }
+      } else if (!edges) {
+        reset();
+        hint.textContent = batch.checked ? "Ready for the next page · Show all four corners" : "Show all four corners against a darker surface.";
+      } else {
+        if (
+          !anchor ||
+          edges.some(
+            ([x, y], i) =>
+              Math.hypot(x - anchor[i][0], y - anchor[i][1]) >
+              0.015 * Math.min(v.videoWidth, v.videoHeight),
+          )
+        ) {
+          anchor = edges;
+          started = now;
+        }
+        hint.textContent = auto.checked
           ? "Edges detected · Hold steady"
-          : "Show all four corners against a darker surface.";
+          : "Edges detected · Tap Capture page";
+        progress.value = auto.checked ? now - started : 0;
+        if (progress.value >= progress.max) capture();
+      }
     }
     setTimeout(track, 135);
   }
-  const shoot = action(
-    modal,
-    "Capture page",
-    () => {
-      if (v.videoWidth) {
-        const found = add(v, v.videoWidth, v.videoHeight);
-        hint.textContent = found
-          ? "Page cropped and straightened"
-          : "Full photo saved · Crop manually if needed";
-        feedbackUntil = Date.now() + 1500;
-        done.textContent = "Done (" + project.pages.length + " pages)";
-        v.animate([{ opacity: 0.3 }, { opacity: 1 }], 200);
-      }
-    },
-    "primary",
-    "camera",
-  );
+  const shoot = action(modal, "Capture page", capture, "primary", "camera");
   shoot.disabled = true;
   const done = action(modal, "Done", () => modal.close(), "outline");
   paint();
@@ -344,7 +419,6 @@ async function camera() {
     v.srcObject = feed;
     await v.play();
     track();
-    shoot.disabled = false;
   } catch {
     if (!v.isConnected || !modal.open) return;
     popup("Camera unavailable");
@@ -420,6 +494,7 @@ async function render() {
     pages.splice(index, 0, p);
     change();
   }
+  tool("Scan next page", "camera", camera);
   tool("Move earlier", "arrow-left", () => move(-1)).disabled = index === 0;
   tool("Move later", "arrow-right", () => move(1)).disabled =
     index === pages.length - 1;

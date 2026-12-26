@@ -41,6 +41,11 @@ for (const engine of [chromium, webkit]) {
         )
           dark++;
       }
+      const page = ctx.getImageData(0, 0, c.width, c.height);
+      window.showPaper = (visible) => {
+        if (visible) ctx.putImageData(page, 0, 0);
+        else ctx.fillRect(0, 0, c.width, c.height);
+      };
       if (navigator.mediaDevices)
         navigator.mediaDevices.getUserMedia = async () => {
           setInterval(() => ctx.fillRect(300, 170, 20, 2), 100);
@@ -54,8 +59,7 @@ for (const engine of [chromium, webkit]) {
       p.setDefaultTimeout(6000);
       await p.click("#camera");
       await p.waitForSelector("text=Edges detected");
-      await p.click("text=Capture page");
-      await p.click("text=Done");
+      await p.waitForSelector("dialog", { state: "hidden" });
       await p.waitForFunction(
         () => document.querySelector("#preview canvas")?.width < 680,
       );
@@ -63,6 +67,24 @@ for (const engine of [chromium, webkit]) {
       await p.waitForFunction(
         () => document.querySelector("#preview canvas")?.width === 900,
       );
+      await p.getByTitle("Scan next page").click();
+      await p.getByLabel("Multiple pages").check();
+      await p.waitForSelector("text=Page saved");
+      await p.waitForTimeout(1900);
+      assert.equal(await p.locator("#count").innerText(), "2");
+      await p.evaluate(() => window.showPaper(false));
+      await p.waitForSelector("text=Ready for the next page");
+      await p.evaluate(() => window.showPaper(true));
+      await p.waitForSelector("text=Done (3 pages)");
+      await p.click("text=Done");
+      await p.getByTitle("Scan next page").click();
+      await p.getByLabel("Auto capture").uncheck();
+      await p.waitForSelector("text=Edges detected");
+      await p.waitForTimeout(1400);
+      assert.equal(await p.locator("#count").innerText(), "3");
+      await p.getByRole("button",{name:"Capture page"}).click();
+      await p.waitForSelector("dialog", { state: "hidden" });
+      assert.equal(await p.locator("#count").innerText(), "4");
     }
   } finally {
     await b.close();

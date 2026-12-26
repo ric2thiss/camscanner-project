@@ -22,17 +22,11 @@ try {
   await p.setViewportSize({ width: 375, height: 740 });
   await p.screenshot({ path: "mobile.png" });
   const click = (s) => p.locator(s).first().click();
-  if (safari)
-    await p.setInputFiles("#images", {
-      name: "second.png",
-      mimeType: "image/png",
-      buffer: sample,
-    });
-  else {
-    await click("#camera");
-    await click("text=Capture page");
-    await click("text=Done");
-  }
+  await p.setInputFiles("#images", {
+    name: "second.png",
+    mimeType: "image/png",
+    buffer: sample,
+  });
   await p.setInputFiles("#images", {
     name: "sample.png",
     mimeType: "image/png",
