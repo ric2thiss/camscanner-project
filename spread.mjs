@@ -16,7 +16,8 @@ for (const engine of [chromium, webkit]) {
       ctx.fillStyle = "#302818";
       ctx.fillRect(0, 0, 1200, 800);
       for (let y = 80; y < 720; y++) {
-        const x = 530 + (y - 400) * 0.05;
+        const t = Math.max(0, 1 - Math.abs(y - 400) / 160);
+        const x = 530 + (y - 400) * 0.05 + 32 * t * t * (3 - 2 * t);
         const grad = ctx.createLinearGradient(x - 90, 0, x + 90, 0);
         grad.addColorStop(0, "#f5f5f5");
         grad.addColorStop(0.5, "#555");
@@ -43,7 +44,6 @@ for (const engine of [chromium, webkit]) {
     if (engine === chromium) {
       await page.click("#camera");
       await page.getByLabel("Book mode").check();
-      await page.waitForSelector("dialog", { state: "hidden" });
     } else {
       await page.click("#plus");
       const chooser = page.waitForEvent("filechooser");
@@ -56,6 +56,23 @@ for (const engine of [chromium, webkit]) {
         buffer: Buffer.from(data.split(",")[1], "base64"),
       });
     }
+    const preview = page.locator(".spine-review canvas");
+    await preview.waitFor();
+    assert.equal(await page.innerText("#count"), "0");
+    const rect = await preview.boundingBox();
+    const x = rect.x + (rect.width * 530) / 1200,
+      y = rect.y + rect.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 10, y);
+    await page.mouse.up();
+    await page.getByText("Remove point", { exact: true }).click();
+    await page.mouse.click(x, y);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 9, y, { steps: 4 });
+    await page.mouse.up();
+    await page.getByText("Split pages", { exact: true }).click();
     await page.waitForSelector("#preview canvas");
     assert.equal(await page.innerText("#count"), "2");
     for (let side = 0; side < 2; side++) {
@@ -87,6 +104,14 @@ for (const engine of [chromium, webkit]) {
         result.marker[side ? 2 : 0] > 220 && result.marker[side ? 0 : 2] < 50,
       );
       assert(result.paper[0] > 210 && result.ink < 50);
+      await page.getByTitle("Adjust corners").click();
+      const handle = page.getByLabel((side ? "Left" : "Right") + " edge 2", {
+        exact: true,
+      });
+      await handle.waitFor();
+      const fraction = await handle.evaluate((el) => parseFloat(el.style.left));
+      assert(Math.abs(fraction - (530 / 1200 + 9 / rect.width) * 100) < 1);
+      await page.getByTitle("Cancel").click();
     }
   } finally {
     await browser.close();

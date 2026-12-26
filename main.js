@@ -207,9 +207,9 @@ async function processPage(p) {
   return c;
 }
 import { detect, straighten, edgeCurve } from "./scanner.js";
-import { splitBook, renderLeaf } from "./spread.js";
+import { reviewSpine, renderLeaf } from "./spread.js";
 let bookImport = false;
-function add(source, w, h, expected, book = false) {
+async function add(source, w, h, expected, book = false) {
   const scale = Math.min(1, 2600 / Math.max(w, h)),
     c = canvas(
       Math.max(1, Math.round(w * scale)),
@@ -235,7 +235,8 @@ function add(source, w, h, expected, book = false) {
     return false;
   const original = c.toDataURL("image/jpeg", 0.95);
   if (book) {
-    const leaves = splitBook(c, edges, shape.edgePoints);
+    const leaves = await reviewSpine(c, edges, shape.edgePoints);
+    if (!leaves) return null;
     const pages = leaves.map((leaf) => ({
       ...leaf,
       original,
@@ -271,7 +272,7 @@ async function ingest(files, book = false) {
     const url = URL.createObjectURL(f);
     try {
       const im = await decode(url);
-      add(im, im.width, im.height, undefined, book);
+      await add(im, im.width, im.height, undefined, book);
     } catch {
       notify("Could not read " + f.name);
     } finally {
@@ -370,8 +371,10 @@ async function camera(startBook = false) {
     progress.value = 0;
   }
   auto.onchange = batch.onchange = reset;
-  function capture(automatic = false) {
+  let reviewing = false;
+  async function capture(automatic = false) {
     if (
+      reviewing ||
       waiting ||
       !modal.open ||
       !v.isConnected ||
@@ -380,14 +383,25 @@ async function camera(startBook = false) {
     )
       return;
     if (automatic && !anchor) return;
-    const found = add(
-      v,
-      v.videoWidth,
-      v.videoHeight,
-      automatic ? anchor : undefined,
-      book.checked,
-    );
+    reviewing = true;
+    let found;
+    try {
+      found = await add(
+        v,
+        v.videoWidth,
+        v.videoHeight,
+        automatic ? anchor : undefined,
+        book.checked,
+      );
+    } finally {
+      reviewing = false;
+    }
     reset();
+    if (found === null) {
+      auto.checked = false;
+      hint.textContent = "Split cancelled. Capture again when ready.";
+      return;
+    }
     shoot.disabled = true;
     if (!found && !automatic) {
       modal.close();
@@ -410,6 +424,10 @@ async function camera(startBook = false) {
   }
   function track() {
     if (!v.isConnected || !modal.open) return;
+    if (reviewing) {
+      setTimeout(track, 135);
+      return;
+    }
     if (document.hidden || v.readyState < 2 || v.paused) {
       reset();
       shoot.disabled = true;
