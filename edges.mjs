@@ -7,18 +7,37 @@ for (const engine of [chromium, webkit]) {
     await p.goto("http://localhost:5173");
     const result = await p.evaluate(async () => {
       const { detect, straighten } = await import("/scanner.js");
-      const curved=document.createElement("canvas");
-      curved.width=curved.height=200;
-      const brush=curved.getContext("2d");
-      brush.fillStyle="white";
+      const curved = document.createElement("canvas");
+      curved.width = curved.height = 200;
+      const brush = curved.getContext("2d");
+      brush.fillStyle = "white";
       brush.beginPath();
-      brush.moveTo(0,0);
-      brush.quadraticCurveTo(100,60,200,0);
-      brush.lineTo(200,200);
-      brush.lineTo(0,200);
+      brush.moveTo(0, 0);
+      brush.quadraticCurveTo(100, 60, 200, 0);
+      brush.lineTo(200, 200);
+      brush.lineTo(0, 200);
       brush.fill();
-      const flat=straighten(curved,[[0,0],[200,0],[200,200],[0,200]],[[0,30],[0,0],[0,0],[0,0]]);
-      if(flat.getContext("2d").getImageData(100,2,1,1).data[0]<240) throw Error("Curved background remained");
+      const flat = straighten(
+        curved,
+        [
+          [0, 0],
+          [200, 0],
+          [200, 200],
+          [0, 200],
+        ],
+        [
+          [
+            [0.25, 0.1125],
+            [0.5, 0.15],
+            [0.75, 0.1125],
+          ],
+          [],
+          [],
+          [],
+        ],
+      );
+      if (flat.getContext("2d").getImageData(100, 2, 1, 1).data[0] < 240)
+        throw Error("Curved background remained");
       const c = document.createElement("canvas");
       c.width = 900;
       c.height = 700;
@@ -101,6 +120,19 @@ for (const engine of [chromium, webkit]) {
       await p.getByTitle("Adjust corners").click();
       assert(Math.abs((await edge.boundingBox()).y - bent.y) < 2);
       assert(Math.abs((await handle.boundingBox()).x - rect.x - 30) < 2);
+      await p.setViewportSize({ width: 1280, height: 900 });
+      const corner = await handle.boundingBox();
+      const mid = await edge.boundingBox();
+      await p.mouse.click(
+        (corner.x + mid.x + 37) / 2,
+        (corner.y + mid.y + 37) / 2,
+      );
+      await p.getByLabel("Top edge 1").press("Shift+ArrowDown");
+      await p.getByTitle("Apply corners").click();
+      await p.getByTitle("Adjust corners").click();
+      await p.getByLabel("Top edge 1").click();
+      await p.getByTitle("Remove point").click();
+      await edge.waitFor();
       await p.getByTitle("Cancel").click();
       await p.getByTitle("Reset page").click();
       await p.waitForFunction(

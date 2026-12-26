@@ -121,6 +121,31 @@ export function detect(source) {
 }
 
 // Project the unit square onto the detected quadrilateral with a homography.
+// Each knot stores distance along the edge and perpendicular offset, both in edge lengths.
+export function edgeCurve(knots) {
+  const p = [[0, 0], ...knots, [1, 0]];
+  const slope = p.slice(1).map(([t, k], i) => (k - p[i][1]) / (t - p[i][0]));
+  const tangent = p.map((_, i) => {
+    const a = slope[i - 1],
+      b = slope[i];
+    if (i === 0) return b;
+    if (i === p.length - 1) return a;
+    return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
+  });
+  return (t) => {
+    if (knots.length === 1 && knots[0][0] === 0.5)
+      return 4 * t * (1 - t) * knots[0][1];
+    let i = 0;
+    while (i < p.length - 2 && p[i + 1][0] < t) i++;
+    const span = p[i + 1][0] - p[i][0],
+      u = (t - p[i][0]) / span;
+    return (
+      p[i][1] +
+      (p[i + 1][1] - p[i][1]) * u * u * (3 - 2 * u) +
+      span * u * (1 - u) * ((1 - u) * tangent[i] - u * tangent[i + 1])
+    );
+  };
+}
 export function straighten(source, q, bends) {
   const [a, b, c, d] = q;
   const w = Math.round(Math.max(distance(a, b), distance(d, c)));
@@ -138,6 +163,21 @@ export function straighten(source, q, bends) {
   const ctx = out.getContext("2d"),
     image = ctx.createImageData(w, h),
     pixels = image.data;
+  // Sample each curve once per output row or column in perspective coordinates.
+  const offsets = bends?.map((knots, i) => {
+    const curve = edgeCurve(knots),
+      a = q[i],
+      b = q[(i + 1) % 4];
+    const weights = [1, 1 + g, 1 + g + j, 1 + j],
+      n = i % 2 ? h : w;
+    return Array.from({ length: n }, (_, k) => {
+      const z = 0.005 + (0.99 * k) / n,
+        t = i >= 2 ? 1 - z : z;
+      const end = t * weights[(i + 1) % 4];
+      const f = curve(end / ((1 - t) * weights[i] + end));
+      return [(a[1] - b[1]) * f, (b[0] - a[0]) * f];
+    });
+  });
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const u = 0.005 + (0.99 * x) / w,
@@ -148,24 +188,15 @@ export function straighten(source, q, bends) {
         r = ((1 + j) * v) / divisor;
       let dx = 0,
         dy = 0;
-      if (bends) {
-        // Blend the four parabolic edge offsets into the perspective map.
-        const top = (4 * u * (1 - u) * (1 + g) * (1 - v)) / (1 + g * u) ** 2;
-        const bottom =
-          (4 * u * (1 - u) * (1 + j) * (1 + j + g) * v) / (1 + j + g * u) ** 2;
-        const left = (4 * v * (1 - v) * (1 + j) * (1 - u)) / (1 + j * v) ** 2;
-        const right =
-          (4 * v * (1 - v) * (1 + g) * (1 + j + g) * u) / (1 + g + j * v) ** 2;
+      if (offsets) {
+        const top = offsets[0][x],
+          right = offsets[1][y],
+          bottom = offsets[2][x],
+          left = offsets[3][y];
         dx =
-          top * bends[0][0] +
-          right * bends[1][0] +
-          bottom * bends[2][0] +
-          left * bends[3][0];
+          (1 - v) * top[0] + v * bottom[0] + (1 - u) * left[0] + u * right[0];
         dy =
-          top * bends[0][1] +
-          right * bends[1][1] +
-          bottom * bends[2][1] +
-          left * bends[3][1];
+          (1 - v) * top[1] + v * bottom[1] + (1 - u) * left[1] + u * right[1];
       }
       const X = Math.min(
         sw - 1.001,

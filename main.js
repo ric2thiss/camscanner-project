@@ -206,7 +206,7 @@ async function processPage(p) {
   }
   return c;
 }
-import { detect, straighten } from "./scanner.js";
+import { detect, straighten, edgeCurve } from "./scanner.js";
 function add(source, w, h, expected) {
   const scale = Math.min(1, 2600 / Math.max(w, h)),
     c = canvas(
@@ -539,6 +539,7 @@ async function render() {
       delete p.original;
       delete p.corners;
       delete p.bends;
+      delete p.edgePoints;
     }
     delete p.rect;
     change();
@@ -630,25 +631,63 @@ async function adjustCorners(p) {
       ? Math.max(-0.22, Math.min(0.22, p.bends[i]))
       : 0,
   );
-  let curved = bends.some(Boolean);
+  const edges = bends.map((k, i) => {
+    const saved = p.edgePoints?.[i];
+    if (
+      Array.isArray(saved) &&
+      saved.every(
+        (pt, j) =>
+          Array.isArray(pt) &&
+          pt.length === 2 &&
+          pt.every(Number.isFinite) &&
+          pt[0] > (j ? saved[j - 1][0] : 0) &&
+          pt[0] < 1 &&
+          Math.abs(pt[1]) <= 1,
+      )
+    )
+      return saved.map((pt) => [...pt]);
+    return [[0.5, k]];
+  });
+  let curved = Boolean(p.edgePoints) || bends.some(Boolean),
+    selected = null;
   const toggle = action(tools, "Bend edges", () => {
     curved = !curved;
+    selected = null;
     draw();
   });
-  function offset(i) {
+  const remove = action(
+    tools,
+    "Remove point",
+    () => {
+      if (!selected) return;
+      const list = edges.find((e) => e.includes(selected));
+      list.splice(list.indexOf(selected), 1);
+      selected = null;
+      rebuild();
+    },
+    "outline",
+    "trash-2",
+  );
+  function coords(i, t, k) {
     const [x, y] = points[i],
       [u, v] = points[(i + 1) % 4];
-    const k = curved ? bends[i] : 0;
-    return [(y - v) * k, (u - x) * k];
+    return [x + t * (u - x) - k * (v - y), y + t * (v - y) + k * (u - x)];
   }
-  function position(i, t = 0.5) {
+  function position(i) {
     if (i < 4) return points[i];
-    const a = points[i - 4],
-      b = points[(i - 3) % 4],
-      delta = offset(i - 4);
-    return a.map(
-      (value, k) => value * (1 - t) + b[k] * t + 4 * t * (1 - t) * delta[k],
-    );
+    const { side, knot } = handles[i];
+    return coords(side, ...knot);
+  }
+  function project(i, x, y) {
+    const [a, b] = points[i],
+      [u, v] = points[(i + 1) % 4],
+      dx = u - a,
+      dy = v - b,
+      len = Math.max(1, dx * dx + dy * dy);
+    return [
+      ((x - a) * dx + (y - b) * dy) / len,
+      ((y - b) * dx - (x - a) * dy) / len,
+    ];
   }
   const apply = action(
     tools,
@@ -658,9 +697,10 @@ async function adjustCorners(p) {
       const result = straighten(
         source,
         points,
-        curved ? points.map((_, i) => offset(i)) : undefined,
+        curved ? edges : undefined,
       ).toDataURL("image/jpeg", 0.95);
-      p.bends = curved ? bends : undefined;
+      delete p.bends;
+      p.edgePoints = curved ? edges : undefined;
       p.original = original;
       p.corners = points;
       p.src = result;
@@ -728,36 +768,80 @@ async function adjustCorners(p) {
     lens.style.top = (py > 185 ? py - 170 : py + 58) + "px";
     lens.hidden = false;
   }
-  const handles = [
-    "Top left",
-    "Top right",
-    "Bottom right",
-    "Bottom left",
-    "Top",
-    "Right",
-    "Bottom",
-    "Left",
-  ].map((name, i) => {
-    const handle = document.createElement("button");
-    handle.setAttribute("aria-label", name + (i < 4 ? " corner" : " edge"));
-    if (i >= 4) handle.className = "bend";
+  const sides = ["Top", "Right", "Bottom", "Left"];
+  let handles = [];
+  function rebuild() {
+    handles.forEach((h) => h.remove());
+    handles = [];
+    ["Top left", "Top right", "Bottom right", "Bottom left"].forEach((name) =>
+      make(name + " corner"),
+    );
+    edges.forEach((list, side) =>
+      list.forEach((knot, j) =>
+        make(
+          sides[side] + " edge" + (list.length > 1 ? " " + (j + 1) : ""),
+          side,
+          knot,
+        ),
+      ),
+    );
+    draw();
+  }
+  frame.onclick = (e) => {
+    if (!curved || e.target.closest("button")) return;
+    const rect = frame.getBoundingClientRect(),
+      x = ((e.clientX - rect.left) * w) / rect.width,
+      y = ((e.clientY - rect.top) * h) / rect.height;
+    let best = Infinity,
+      side,
+      knot;
+    edges.forEach((list, i) => {
+      const [t] = project(i, x, y);
+      if (t < 0.01 || t > 0.99 || list.some((pt) => Math.abs(pt[0] - t) < 0.01))
+        return;
+      const k = edgeCurve(list)(t),
+        [u, v] = coords(i, t, k),
+        d = Math.hypot(x - u, y - v);
+      if (d < best) {
+        best = d;
+        side = i;
+        knot = [t, k];
+      }
+    });
+    if ((best * rect.width) / w > 26) return;
+    selected = knot;
+    edges[side].push(knot);
+    edges[side].sort((a, b) => a[0] - b[0]);
+    rebuild();
+  };
+  function make(name, side, knot) {
+    const i = handles.length,
+      handle = document.createElement("button");
+    handles.push(handle);
+    handle.side = side;
+    handle.knot = knot;
+    handle.setAttribute("aria-label", name);
+    if (knot) handle.className = "bend";
     frame.append(handle);
     function move(x, y) {
       if (i < 4)
         points[i] = [Math.max(0, Math.min(w, x)), Math.max(0, Math.min(h, y))];
       else {
-        const [a, b] = points[i - 4],
-          [u, v] = points[(i - 3) % 4];
-        const dx = u - a,
-          dy = v - b;
-        const k =
-          ((y - b) * dx - (x - a) * dy) / Math.max(1, dx * dx + dy * dy);
-        bends[i - 4] = Math.max(-0.22, Math.min(0.22, k));
+        const list = edges[side],
+          j = list.indexOf(knot),
+          [t, k] = project(side, x, y);
+        knot[0] = Math.max(
+          (list[j - 1]?.[0] ?? 0) + 0.005,
+          Math.min((list[j + 1]?.[0] ?? 1) - 0.005, t),
+        );
+        knot[1] = Math.max(-1, Math.min(1, k));
       }
       draw();
       magnify(i);
     }
     handle.onpointerdown = (e) => {
+      selected = knot;
+      draw();
       handle.setPointerCapture(e.pointerId);
       magnify(i);
     };
@@ -774,6 +858,12 @@ async function adjustCorners(p) {
       );
     };
     handle.onkeydown = (e) => {
+      selected = knot;
+      if (knot && e.key === "Delete") {
+        draw();
+        remove.click();
+        return;
+      }
       const step = e.shiftKey ? 10 : 1;
       const delta = {
         ArrowUp: [0, -step],
@@ -787,15 +877,24 @@ async function adjustCorners(p) {
         move(x + delta[0], y + delta[1]);
       }
     };
-    return handle;
-  });
+  }
   function draw() {
     toggle.classList.toggle("active", curved);
     toggle.setAttribute("aria-pressed", String(curved));
+    remove.hidden = !curved;
+    remove.disabled = !selected;
     const boundary = curved
-      ? points.flatMap((_, i) =>
-          Array.from({ length: 40 }, (_, k) => position(i + 4, k / 40)),
-        )
+      ? edges.flatMap((list, i) => {
+          const curve = edgeCurve(list);
+          return [[0, 0], ...list].flatMap(([t], j) => {
+            const span = (list[j]?.[0] ?? 1) - t;
+            const count = Math.max(8, Math.ceil(100 * span));
+            return Array.from({ length: count }, (_, k) => {
+              const u = t + (k * span) / count;
+              return coords(i, u, curve(u));
+            });
+          });
+        })
       : points;
     apply.disabled =
       !valid(points) ||
@@ -810,10 +909,14 @@ async function adjustCorners(p) {
     hint.textContent = apply.disabled
       ? "Keep edges inside the photo and corners in order."
       : curved
-        ? "Drag the orange handles to follow curved edges."
+        ? "Tap an edge to add a point. Drag orange points to shape it."
         : "Drag each handle to a corner of the paper.";
     handles.forEach((handle, i) => {
       handle.hidden = i >= 4 && !curved;
+      handle.classList.toggle(
+        "selected",
+        !!selected && handle.knot === selected,
+      );
       const [x, y] = position(i);
       const left = (x / w) * 100 + "%",
         top = (y / h) * 100 + "%";
@@ -824,7 +927,7 @@ async function adjustCorners(p) {
     );
     mask.style.clipPath = "polygon(" + path.join(",") + ")";
   }
-  draw();
+  rebuild();
 }
 function crop(p, c) {
   const tools = $("toolbar");

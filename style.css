@@ -649,3 +649,17 @@ video {
   background: #f58120;
   border-radius: 6px;
 }
+.corner-frame button.bend {
+  width: 30px;
+  height: 30px;
+}
+.corner-frame button.bend::after {
+  width: 13px;
+  height: 13px;
+  border-width: 2px;
+}
+.corner-frame button.bend.selected::after {
+  box-shadow:
+    0 0 0 3px #205bfe,
+    0 1px 7px #0008;
+}
