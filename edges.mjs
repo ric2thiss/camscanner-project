@@ -105,6 +105,21 @@ for (const engine of [chromium, webkit]) {
       await p.getByRole("button", { name: "Capture page" }).click();
       await p.waitForSelector("dialog", { state: "hidden" });
       assert.equal(await p.locator("#count").innerText(), "4");
+      await p.evaluate(() => window.showPaper(false));
+      await p.getByTitle("Scan next page").click();
+      await p.waitForSelector("text=No edges detected");
+      await p.waitForTimeout(1200);
+      assert.equal(await p.locator("#count").innerText(), "4");
+      await p.getByRole("button", { name: "Capture page" }).click();
+      await p.waitForSelector(".corner-frame button");
+      assert.equal(await p.locator(".corner-frame button").count(), 4);
+      assert.equal(await p.locator("dialog").isVisible(), false);
+      for (const name of ["Top left","Bottom left","Top right","Bottom right"]) {
+        await p.getByLabel(name+" corner").press(name.endsWith("left") ? "Shift+ArrowRight" : "Shift+ArrowLeft");
+      }
+      await p.getByTitle("Apply corners").click();
+      await p.waitForFunction(()=>document.querySelector("#preview canvas")?.width===880);
+      assert.equal(await p.locator("#count").innerText(), "5");
     }
   } finally {
     await b.close();

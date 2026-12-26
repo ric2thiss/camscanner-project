@@ -322,11 +322,16 @@ async function camera() {
     progress.value = 0;
   }
   auto.onchange = batch.onchange = reset;
-  function capture() {
-    if (waiting || !anchor || !modal.open || !v.isConnected) return;
-    const found = add(v, v.videoWidth, v.videoHeight, anchor);
+  function capture(automatic = false) {
+    if (waiting || !modal.open || !v.isConnected || v.readyState < 2 || !v.videoWidth) return;
+    if (automatic && !anchor) return;
+    const found = add(v, v.videoWidth, v.videoHeight, automatic ? anchor : undefined);
     reset();
     shoot.disabled = true;
+    if (!found && !automatic) {
+      modal.close();
+      return adjustCorners(current());
+    }
     if (!found) {
       hint.textContent = "Page moved. Hold still to try again.";
       return;
@@ -367,7 +372,7 @@ async function camera() {
         pen.fill();
         pen.stroke();
       }
-      shoot.disabled = waiting || !edges;
+      shoot.disabled = waiting;
       if (waiting) {
         if (edges) absentSince = 0;
         else if (!absentSince) absentSince = now;
@@ -379,8 +384,8 @@ async function camera() {
       } else if (!edges) {
         reset();
         hint.textContent = batch.checked
-          ? "Ready for the next page · Show all four corners"
-          : "Show all four corners against a darker surface.";
+          ? "Ready for the next page · Tap Capture page to set corners manually."
+          : "No edges detected. Tap Capture page to set corners manually.";
       } else {
         if (
           !anchor ||
@@ -397,7 +402,7 @@ async function camera() {
           ? "Edges detected · Hold steady"
           : "Edges detected · Tap Capture page";
         progress.value = auto.checked ? now - started : 0;
-        if (progress.value >= progress.max) capture();
+        if (progress.value >= progress.max) capture(true);
       }
     }
     setTimeout(track, 135);
@@ -561,7 +566,7 @@ function thumbnail(p, c) {
   p.thumb = thumb.toDataURL("image/jpeg");
 }
 async function adjustCorners(p) {
-  const token = revision,
+  const token = ++revision,
     original = p.original || p.src;
   const im = await decode(original);
   if (token !== revision) return;
