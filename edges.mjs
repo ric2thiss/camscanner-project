@@ -63,6 +63,26 @@ for (const engine of [chromium, webkit]) {
       await p.waitForFunction(
         () => document.querySelector("#preview canvas")?.width < 680,
       );
+      await p.setViewportSize({ width: 375, height: 760 });
+      await p.getByTitle("Adjust corners").click();
+      const handle = p.getByLabel("Top left corner");
+      const rect = await handle.boundingBox();
+      const frame = await p.locator(".corner-frame").boundingBox();
+      assert(
+        frame.width > 200 &&
+          Math.abs(frame.width / frame.height - 900 / 700) < 0.01,
+      );
+      await p.mouse.move(rect.x + 22, rect.y + 22);
+      await p.mouse.down();
+      await p.mouse.move(rect.x + 52, rect.y + 52, { steps: 5 });
+      await p.mouse.up();
+      await p.getByTitle("Apply corners").click();
+      await p.waitForFunction(
+        () => document.querySelector("#preview canvas")?.height < 520,
+      );
+      await p.getByTitle("Adjust corners").click();
+      assert(Math.abs((await handle.boundingBox()).x - rect.x - 30) < 2);
+      await p.getByTitle("Cancel").click();
       await p.getByTitle("Reset page").click();
       await p.waitForFunction(
         () => document.querySelector("#preview canvas")?.width === 900,
@@ -82,7 +102,7 @@ for (const engine of [chromium, webkit]) {
       await p.waitForSelector("text=Edges detected");
       await p.waitForTimeout(1400);
       assert.equal(await p.locator("#count").innerText(), "3");
-      await p.getByRole("button",{name:"Capture page"}).click();
+      await p.getByRole("button", { name: "Capture page" }).click();
       await p.waitForSelector("dialog", { state: "hidden" });
       assert.equal(await p.locator("#count").innerText(), "4");
     }

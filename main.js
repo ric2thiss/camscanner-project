@@ -234,6 +234,7 @@ function add(source, w, h, expected) {
   project.pages.push({
     src: edges ? straighten(c, edges).toDataURL("image/jpeg", 0.95) : original,
     original: edges ? original : undefined,
+    corners: edges,
     turn: 0,
     filter: 0,
   });
@@ -377,7 +378,9 @@ async function camera() {
         }
       } else if (!edges) {
         reset();
-        hint.textContent = batch.checked ? "Ready for the next page · Show all four corners" : "Show all four corners against a darker surface.";
+        hint.textContent = batch.checked
+          ? "Ready for the next page · Show all four corners"
+          : "Show all four corners against a darker surface.";
       } else {
         if (
           !anchor ||
@@ -503,12 +506,21 @@ async function render() {
     change();
   });
   const cropBtn = tool("Crop", "crop", () => crop(p, c));
+  const adjust = action(
+    tools,
+    "Adjust corners",
+    () => adjustCorners(p),
+    "outline",
+    "scan-line",
+  );
+  adjust.disabled = true;
   cropBtn.disabled = true;
   tool("Reset page", "undo-2", () => {
     p.turn = p.filter = 0;
     if (p.original) {
       p.src = p.original;
       delete p.original;
+      delete p.corners;
     }
     delete p.rect;
     change();
@@ -536,6 +548,7 @@ async function render() {
   if (token !== revision) return;
   $("preview").append(c);
   cropBtn.disabled = false;
+  adjust.disabled = false;
   thumbnail(p, c);
   list.children[index].firstChild.src = p.thumb;
 }
@@ -546,6 +559,139 @@ function thumbnail(p, c) {
   );
   thumb.getContext("2d").drawImage(c, 0, 0, thumb.width, thumb.height);
   p.thumb = thumb.toDataURL("image/jpeg");
+}
+async function adjustCorners(p) {
+  const token = revision,
+    original = p.original || p.src;
+  const im = await decode(original);
+  if (token !== revision) return;
+  const w = im.width,
+    h = im.height;
+  const source = canvas(w, h);
+  source.getContext("2d").drawImage(im, 0, 0);
+  function valid(q) {
+    return (
+      Array.isArray(q) &&
+      q.length === 4 &&
+      q.every(
+        (point) =>
+          Array.isArray(point) &&
+          point.length === 2 &&
+          point.every(Number.isFinite) &&
+          point[0] >= 0 &&
+          point[0] <= w &&
+          point[1] >= 0 &&
+          point[1] <= h,
+      ) &&
+      q.every(([x, y], i) => {
+        const [u, v] = q[(i + 1) % 4],
+          [a, b] = q[(i + 2) % 4];
+        return (
+          (u - x) * (b - y) - (v - y) * (a - x) > w * h * 0.002 &&
+          Math.hypot(u - x, v - y) > 5
+        );
+      })
+    );
+  }
+  const detected = valid(p.corners) ? p.corners : detect(source);
+  const points = (
+    detected || [
+      [0, 0],
+      [w, 0],
+      [w, h],
+      [0, h],
+    ]
+  ).map((point) => [...point]);
+  const tools = $("toolbar"),
+    area = $("preview"),
+    hint = $("filters");
+  tools.replaceChildren();
+  action(tools, "Cancel", render);
+  const apply = action(
+    tools,
+    "Apply corners",
+    () => {
+      if (!valid(points)) return;
+      const result = straighten(source, points).toDataURL("image/jpeg", 0.95);
+      p.original = original;
+      p.corners = points;
+      p.src = result;
+      delete p.rect;
+      change();
+    },
+    "primary",
+    "check",
+  );
+  paint();
+  const frame = document.createElement("div");
+  frame.className = "corner-frame";
+  frame.style.setProperty("--ratio", w / h);
+  im.draggable = false;
+  frame.append(im);
+  const mask = document.createElement("div");
+  mask.className = "corner-mask";
+  mask.append(im.cloneNode());
+  frame.append(mask);
+  const outline = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  outline.setAttribute("viewBox", "0 0 " + w + " " + h);
+  const polygon = document.createElementNS(outline.namespaceURI, "polygon");
+  polygon.setAttribute("vector-effect", "non-scaling-stroke");
+  outline.append(polygon);
+  frame.append(outline);
+  area.replaceChildren(frame);
+  const handles = ["Top left", "Top right", "Bottom right", "Bottom left"].map(
+    (name, i) => {
+      const handle = document.createElement("button");
+      handle.setAttribute("aria-label", name + " corner");
+      frame.append(handle);
+      function move(x, y) {
+        points[i] = [Math.max(0, Math.min(w, x)), Math.max(0, Math.min(h, y))];
+        draw();
+      }
+      handle.onpointerdown = (e) => handle.setPointerCapture(e.pointerId);
+      handle.onpointermove = (e) => {
+        if (!handle.hasPointerCapture(e.pointerId)) return;
+        const rect = frame.getBoundingClientRect();
+        move(
+          ((e.clientX - rect.left) * w) / rect.width,
+          ((e.clientY - rect.top) * h) / rect.height,
+        );
+      };
+      handle.onkeydown = (e) => {
+        const step = e.shiftKey ? 10 : 1;
+        const delta = {
+          ArrowUp: [0, -step],
+          ArrowDown: [0, step],
+          ArrowLeft: [-step, 0],
+          ArrowRight: [step, 0],
+        }[e.key];
+        if (delta) {
+          e.preventDefault();
+          move(points[i][0] + delta[0], points[i][1] + delta[1]);
+        }
+      };
+      return handle;
+    },
+  );
+  function draw() {
+    apply.disabled = !valid(points);
+    polygon.setAttribute(
+      "points",
+      points.map((point) => point.join(",")).join(" "),
+    );
+    polygon.setAttribute("stroke", apply.disabled ? "#ff574e" : "#00edac");
+    hint.textContent = apply.disabled
+      ? "Keep the four corners in order without crossing."
+      : "Drag each handle to a corner of the paper.";
+    const path = points.map(([x, y], i) => {
+      const left = (x / w) * 100 + "%",
+        top = (y / h) * 100 + "%";
+      Object.assign(handles[i].style, { left, top });
+      return left + " " + top;
+    });
+    mask.style.clipPath = "polygon(" + path.join(",") + ")";
+  }
+  draw();
 }
 function crop(p, c) {
   const tools = $("toolbar");
