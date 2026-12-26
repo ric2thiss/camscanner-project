@@ -1,0 +1,704 @@
+import {
+  createIcons,
+  ScanLine,
+  FolderOpen,
+  Pencil,
+  Save,
+  Download,
+  ChevronDown,
+  Layers,
+  Plus,
+  FolderInput,
+  Camera,
+  ImagePlus,
+  ShieldCheck,
+  Waves,
+  Sun,
+  Moon,
+  Files,
+  X,
+  RotateCw,
+  Crop,
+  Undo2,
+  Trash2,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+} from "lucide";
+import { zipSync } from "fflate";
+const icons = {
+  ScanLine,
+  FolderOpen,
+  Pencil,
+  Save,
+  Download,
+  ChevronDown,
+  Layers,
+  Plus,
+  FolderInput,
+  Camera,
+  ImagePlus,
+  ShieldCheck,
+  Waves,
+  Sun,
+  Moon,
+  Files,
+  X,
+  RotateCw,
+  Crop,
+  Undo2,
+  Trash2,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+};
+const $ = (id) => document.getElementById(id),
+  icon = (k) => '<i data-lucide="' + k + '"></i>',
+  paint = () => createIcons({ icons });
+const modal = $("modal"),
+  presets = ["Original", "Enhance", "Grayscale", "B&W"];
+let project,
+  index = 0,
+  revision = 0,
+  stream,
+  timer,
+  dirty = false;
+const current = () => project.pages[index];
+function notify(message) {
+  clearTimeout(timer);
+  $("toast").textContent = message;
+  timer = setTimeout(() => ($("toast").textContent = ""), 3500);
+}
+function action(parent, label, fn, kind = "", symbol = "") {
+  const b = document.createElement("button");
+  b.className = kind;
+  b.title = label;
+  b.setAttribute("aria-label", label);
+  if (symbol) b.innerHTML = icon(symbol);
+  if (kind !== "icon") b.append(label);
+  b.onclick = async () => {
+    try {
+      await fn();
+    } catch (e) {
+      console.error(e);
+      modal.close();
+      notify(e.message);
+    }
+  };
+  parent.append(b);
+  return b;
+}
+function popup(title) {
+  modal.replaceChildren();
+  const h = document.createElement("div");
+  h.className = "row";
+  h.textContent = title;
+  h.append(Object.assign(document.createElement("div"), { className: "grow" }));
+  action(h, "Close", () => modal.close(), "icon", "x");
+  modal.append(h);
+  modal.showModal();
+  paint();
+}
+modal.onclose = () => {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = null;
+};
+function theme(t) {
+  document.body.className = t;
+  $("themes").replaceChildren();
+  for (const [key, s] of [
+    ["Luminous Blue", "waves"],
+    ["light", "sun"],
+    ["dark", "moon"],
+  ]) {
+    const b = action(
+      $("themes"),
+      key,
+      () => {
+        theme(key);
+        localStorage.theme = key;
+      },
+      "icon",
+      s,
+    );
+    b.classList.toggle("active", key === t);
+  }
+  paint();
+}
+function fresh() {
+  return { id: Date.now(), name: "Untitled scan", pages: [] };
+}
+function load(p) {
+  if (dirty && !confirm("Discard unsaved changes?")) return;
+  project = p;
+  index = 0;
+  dirty = false;
+  modal.close();
+  render();
+}
+window.onbeforeunload = (e) => {
+  if (dirty) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+};
+function change() {
+  dirty = true;
+  render();
+}
+$("rename").onclick = () => {
+  popup("Rename scan");
+  const field = document.createElement("input");
+  field.value = project.name;
+  field.maxLength = 80;
+  modal.append(field);
+  const done = action(
+    modal,
+    "Done",
+    () => {
+      project.name = field.value.trim() || "Untitled scan";
+      modal.close();
+      change();
+    },
+    "primary",
+  );
+  field.onkeydown = (e) => {
+    if (e.key === "Enter") done.click();
+  };
+  field.select();
+};
+function canvas(w, h) {
+  return Object.assign(document.createElement("canvas"), {
+    width: w,
+    height: h,
+  });
+}
+async function decode(src) {
+  const im = new Image();
+  im.src = src;
+  await im.decode();
+  return im;
+}
+async function processPage(p) {
+  const im = await decode(p.src);
+  const [x, y, w, h] = p.rect || [0, 0, im.width, im.height];
+  const c = p.turn % 2 ? canvas(h, w) : canvas(w, h),
+    ctx = c.getContext("2d");
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate((p.turn * Math.PI) / 2);
+  ctx.drawImage(im, x, y, w, h, -w / 2, -h / 2, w, h);
+  if (p.filter) {
+    const pixels = ctx.getImageData(0, 0, c.width, c.height),
+      d = pixels.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      for (let j = i; j < i + 3; j++)
+        d[j] =
+          p.filter === 1
+            ? (d[j] - 100) * 1.38 + 110
+            : p.filter === 2
+              ? l
+              : l > 152
+                ? 255
+                : 0;
+    }
+    ctx.putImageData(pixels, 0, 0);
+  }
+  return c;
+}
+function add(source, w, h) {
+  const scale = Math.min(1, 2600 / Math.max(w, h)),
+    c = canvas(
+      Math.max(1, Math.round(w * scale)),
+      Math.max(1, Math.round(h * scale)),
+    );
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(source, 0, 0, c.width, c.height);
+  project.pages.push({
+    src: c.toDataURL("image/jpeg", 0.95),
+    turn: 0,
+    filter: 0,
+  });
+  index = project.pages.length - 1;
+  change();
+}
+async function ingest(files) {
+  for (const f of files) {
+    const url = URL.createObjectURL(f);
+    try {
+      const im = await decode(url);
+      add(im, im.width, im.height);
+    } catch {
+      notify("Could not read " + f.name);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+}
+$("images").onchange = (e) => {
+  ingest([...e.target.files]);
+  e.target.value = "";
+};
+$("importBtn").onclick = () => $("images").click();
+window.ondragover = (e) => e.preventDefault();
+window.ondrop = (e) => {
+  e.preventDefault();
+  if (!modal.open) ingest([...e.dataTransfer.files]);
+};
+$("plus").onclick = () => {
+  popup("Add pages");
+  action(modal, "Open camera", camera, "primary", "camera");
+  action(
+    modal,
+    "Import images",
+    () => {
+      modal.close();
+      $("images").click();
+    },
+    "outline",
+    "image-plus",
+  );
+  paint();
+};
+async function camera() {
+  popup("Camera");
+  const v = document.createElement("video");
+  v.playsInline = true;
+  v.muted = true;
+  v.autoplay = true;
+  modal.append(v);
+  const shoot = action(
+    modal,
+    "Capture page",
+    () => {
+      if (v.videoWidth) {
+        add(v, v.videoWidth, v.videoHeight);
+        done.textContent = "Done (" + project.pages.length + " pages)";
+        v.animate([{ opacity: 0.3 }, { opacity: 1 }], 200);
+      }
+    },
+    "primary",
+    "camera",
+  );
+  shoot.disabled = true;
+  const done = action(modal, "Done", () => modal.close(), "outline");
+  paint();
+  try {
+    const feed = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 3840 },
+        height: { ideal: 2160 },
+      },
+    });
+    if (!v.isConnected || !modal.open) {
+      feed.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    stream = feed;
+    v.srcObject = feed;
+    await v.play();
+    shoot.disabled = false;
+  } catch {
+    if (!v.isConnected || !modal.open) return;
+    popup("Camera unavailable");
+    modal.append(
+      "Allow camera access on HTTPS or localhost, or choose a photo from your device.",
+    );
+    action(
+      modal,
+      "Take or choose photo",
+      () => {
+        modal.close();
+        $("images").click();
+      },
+      "primary",
+    );
+  }
+}
+$("camera").onclick = camera;
+async function render() {
+  const token = ++revision,
+    list = $("pages"),
+    pages = project.pages,
+    p = current(),
+    tools = $("toolbar"),
+    filters = $("filters");
+  $("name").textContent = project.name;
+  $("count").textContent = pages.length;
+  $("empty").hidden = !!p;
+  $("editor").hidden = !p;
+  list.replaceChildren();
+  tools.replaceChildren();
+  filters.replaceChildren();
+  $("preview").replaceChildren();
+  if (!p) {
+    action(list, "Add a page", () => $("plus").click(), "blank", "files");
+    paint();
+    return;
+  }
+  pages.forEach((page, i) => {
+    const b = action(
+      list,
+      "Page " + (i + 1),
+      () => {
+        index = i;
+        render();
+      },
+      i === index ? "active" : "",
+    );
+    b.innerHTML = '<img alt=""><small>' + (i + 1) + "</small>";
+    b.firstChild.src = page.thumb || page.src;
+    if (i === index)
+      requestAnimationFrame(() => {
+        if (b.isConnected) {
+          list.scrollTop =
+            b.offsetTop -
+            list.offsetTop -
+            list.clientHeight / 2 +
+            b.clientHeight / 2;
+          list.scrollLeft =
+            b.offsetLeft -
+            list.offsetLeft -
+            list.clientWidth / 2 +
+            b.clientWidth / 2;
+        }
+      });
+  });
+  function tool(label, s, fn) {
+    return action(tools, label, fn, "icon", s);
+  }
+  function move(n) {
+    pages.splice(index, 1);
+    index += n;
+    pages.splice(index, 0, p);
+    change();
+  }
+  tool("Move earlier", "arrow-left", () => move(-1)).disabled = index === 0;
+  tool("Move later", "arrow-right", () => move(1)).disabled =
+    index === pages.length - 1;
+  tool("Rotate", "rotate-cw", () => {
+    p.turn = (p.turn + 1) % 4;
+    change();
+  });
+  const cropBtn = tool("Crop", "crop", () => crop(p, c));
+  cropBtn.disabled = true;
+  tool("Reset page", "undo-2", () => {
+    p.turn = p.filter = 0;
+    delete p.rect;
+    change();
+  });
+  tool("Delete page", "trash-2", () => {
+    if (confirm("Delete this page?")) {
+      pages.splice(index, 1);
+      index = Math.max(0, Math.min(index, pages.length - 1));
+      change();
+    }
+  });
+  presets.forEach((s, i) =>
+    action(
+      filters,
+      s,
+      () => {
+        p.filter = i;
+        change();
+      },
+      p.filter === i ? "active" : "",
+    ),
+  );
+  paint();
+  const c = await processPage(p);
+  if (token !== revision) return;
+  $("preview").append(c);
+  cropBtn.disabled = false;
+  thumbnail(p, c);
+  list.children[index].firstChild.src = p.thumb;
+}
+function thumbnail(p, c) {
+  const thumb = canvas(
+    150,
+    Math.min(900, Math.max(1, (150 * c.height) / c.width)),
+  );
+  thumb.getContext("2d").drawImage(c, 0, 0, thumb.width, thumb.height);
+  p.thumb = thumb.toDataURL("image/jpeg");
+}
+function crop(p, c) {
+  const tools = $("toolbar");
+  tools.replaceChildren();
+  $("filters").replaceChildren();
+  $("filters").textContent = "Drag a rectangle to crop";
+  action(tools, "Cancel", render);
+  let start, box;
+  const apply = action(
+    tools,
+    "Apply crop",
+    () => {
+      let [x, y, w, h] = box,
+        W = c.width,
+        H = c.height;
+      for (let i = 0; i < p.turn; i++) {
+        [x, y, w, h] = [y, W - x - w, h, w];
+        [W, H] = [H, W];
+      }
+      p.rect = [x + (p.rect?.[0] || 0), y + (p.rect?.[1] || 0), w, h];
+      change();
+    },
+    "primary",
+  );
+  apply.disabled = true;
+  const ctx = c.getContext("2d"),
+    original = ctx.getImageData(0, 0, c.width, c.height);
+  function point(e) {
+    const r = c.getBoundingClientRect();
+    return ["x", "y"].map((k, i) =>
+      Math.round(
+        Math.min(
+          1,
+          Math.max(
+            0,
+            (e[i ? "clientY" : "clientX"] - r[k]) / r[i ? "height" : "width"],
+          ),
+        ) * c[i ? "height" : "width"],
+      ),
+    );
+  }
+  c.onpointerdown = (e) => {
+    start = point(e);
+    c.setPointerCapture(e.pointerId);
+  };
+  c.onpointermove = (e) => {
+    if (!start) return;
+    const [a, b] = start,
+      [u, v] = point(e);
+    box = [Math.min(a, u), Math.min(b, v), Math.abs(a - u), Math.abs(b - v)];
+    apply.disabled = box[2] < 10 || box[3] < 10;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.putImageData(original, 0, 0);
+    ctx.fillStyle = "#06163199";
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.putImageData(original, 0, 0, ...box);
+  };
+  c.onpointerup = c.onpointercancel = () => (start = null);
+}
+function db(method, arg) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("wavescan", 1);
+    req.onupgradeneeded = () =>
+      req.result.createObjectStore("projects", { keyPath: "id" });
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const tx = req.result.transaction("projects", "readwrite"),
+        s = tx.objectStore("projects");
+      const op = method === "getAll" ? s.getAll() : s[method](arg);
+      tx.oncomplete = () => resolve(op.result);
+      tx.onabort = () => reject(tx.error);
+      req.result.close();
+    };
+  });
+}
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.download = name;
+  a.href = URL.createObjectURL(blob);
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+function filename() {
+  return project.name.replace(/[^\p{L}\p{N}_ -]/gu, "_") || "document";
+}
+$("save").onclick = () => {
+  popup("Save project");
+  action(
+    modal,
+    "Save in this browser",
+    async () => {
+      const token = revision;
+      await db("put", project);
+      if (revision === token) dirty = false;
+      modal.close();
+      notify("Saved in My scans");
+    },
+    "primary",
+  );
+  action(
+    modal,
+    "Download editable project",
+    () => {
+      download(
+        new Blob([JSON.stringify(project)], {
+          type: "application/octet-stream",
+        }),
+        filename() + ".wavescan",
+      );
+      modal.close();
+    },
+    "outline",
+  );
+  const note = document.createElement("p");
+  note.textContent =
+    "Clearing site data removes browser saves. Download a project for backup or to continue on another device.";
+  modal.append(note);
+};
+$("library").onclick = async () => {
+  popup("My scans");
+  action(modal, "New scan", () => load(fresh()), "primary");
+  action(modal, "Open project file", () => $("file").click(), "outline");
+  try {
+    const saved = await db("getAll");
+    if (!saved.length) modal.append("No scans saved in this browser yet.");
+    saved.reverse().forEach((p) => {
+      const row = document.createElement("div");
+      row.className = "row";
+      action(
+        row,
+        p.name + " (" + p.pages.length + ")",
+        () => load(p),
+        "outline grow",
+      );
+      action(
+        row,
+        "Delete saved scan",
+        async () => {
+          if (confirm("Remove this saved copy?")) {
+            await db("delete", p.id);
+            row.remove();
+          }
+        },
+        "icon",
+        "trash-2",
+      );
+      modal.append(row);
+    });
+    paint();
+  } catch {
+    modal.append("Browser storage unavailable. Use project files instead.");
+  }
+};
+$("open").onclick = () => $("file").click();
+$("file").onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  try {
+    const p = JSON.parse(await f.text());
+    if (typeof p.name !== "string" || !Array.isArray(p.pages)) throw Error();
+    for (const page of p.pages) {
+      if (
+        !/^data:image\/jpeg;base64,/.test(page.src) ||
+        ![0, 1, 2, 3].includes(page.turn) ||
+        ![0, 1, 2, 3].includes(page.filter)
+      )
+        throw Error();
+      delete page.thumb;
+      const im = await decode(page.src),
+        r = page.rect;
+      if (
+        r &&
+        (!Array.isArray(r) ||
+          r.length !== 4 ||
+          !r.every((n) => Number.isInteger(n) && n >= 0) ||
+          !r[2] ||
+          !r[3] ||
+          r[0] + r[2] > im.width ||
+          r[1] + r[3] > im.height)
+      )
+        throw Error();
+    }
+    for (const page of p.pages) {
+      if (page.rect || page.turn || page.filter)
+        thumbnail(page, await processPage(page));
+    }
+    p.id = Date.now();
+    load(p);
+  } catch {
+    modal.close();
+    notify("Choose a valid .wavescan project file");
+  }
+};
+async function pdf(pages, quality) {
+  const { PDFDocument } = await import("pdf-lib");
+  const doc = await PDFDocument.create();
+  for (const page of pages) {
+    const c = await processPage(page);
+    const img = await doc.embedJpg(c.toDataURL("image/jpeg", quality));
+    const scale = 842 / Math.max(img.width, img.height),
+      width = img.width * scale,
+      height = img.height * scale;
+    doc.addPage([width, height]).drawImage(img, { x: 0, y: 0, width, height });
+  }
+  return doc.save();
+}
+$("exportBtn").onclick = () => {
+  if (!current()) {
+    notify("Add a page before exporting");
+    return;
+  }
+  popup("Export pages");
+  const quality = document.createElement("select");
+  quality.setAttribute("aria-label", "Image quality");
+  quality.add(new Option("High quality", "0.92"));
+  quality.add(new Option("Compact · smaller file", "0.62"));
+  modal.append(quality);
+  function option(label, type) {
+    action(
+      modal,
+      label,
+      async () => {
+        const pages = project.pages,
+          q = Number(quality.value),
+          base = filename(),
+          selected = index;
+        const status = document.createElement("p");
+        popup("Export");
+        modal.append(status);
+        status.textContent = "Preparing PDF…";
+        let blob, name;
+        if (type === "zip") {
+          const files = {};
+          for (let i = 0; i < pages.length; i++) {
+            if (!modal.open || !status.isConnected) return;
+            status.textContent =
+              "Preparing page " + (i + 1) + " of " + pages.length;
+            files["document-" + (i + 1) + ".pdf"] = await pdf([pages[i]], q);
+          }
+          blob = new Blob([zipSync(files)], { type: "application/zip" });
+          name = base + ".zip";
+        } else {
+          blob = new Blob(
+            [await pdf(type === "one" ? [pages[selected]] : pages, q)],
+            { type: "application/pdf" },
+          );
+          name =
+            type === "one"
+              ? "document-" + (selected + 1) + ".pdf"
+              : base + ".pdf";
+        }
+        if (!status.isConnected || !modal.open) return;
+        status.textContent =
+          "Ready · " + (blob.size / 1048576).toFixed(2) + " MB";
+        action(
+          modal,
+          "Download " + name,
+          () => {
+            download(blob, name);
+            modal.close();
+          },
+          "primary",
+        );
+      },
+      type === "all" ? "primary" : "outline",
+    );
+  }
+  option("All pages in one PDF", "all");
+  option("Page " + (index + 1) + " only · PDF", "one");
+  option("Separate PDFs · ZIP", "zip");
+};
+theme("Luminous Blue");
+try {
+  if (localStorage.theme) theme(localStorage.theme);
+} catch {}
+load(fresh());
