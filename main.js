@@ -323,9 +323,21 @@ async function camera() {
   }
   auto.onchange = batch.onchange = reset;
   function capture(automatic = false) {
-    if (waiting || !modal.open || !v.isConnected || v.readyState < 2 || !v.videoWidth) return;
+    if (
+      waiting ||
+      !modal.open ||
+      !v.isConnected ||
+      v.readyState < 2 ||
+      !v.videoWidth
+    )
+      return;
     if (automatic && !anchor) return;
-    const found = add(v, v.videoWidth, v.videoHeight, automatic ? anchor : undefined);
+    const found = add(
+      v,
+      v.videoWidth,
+      v.videoHeight,
+      automatic ? anchor : undefined,
+    );
     reset();
     shoot.disabled = true;
     if (!found && !automatic) {
@@ -526,6 +538,7 @@ async function render() {
       p.src = p.original;
       delete p.original;
       delete p.corners;
+      delete p.bends;
     }
     delete p.rect;
     change();
@@ -612,12 +625,42 @@ async function adjustCorners(p) {
     hint = $("filters");
   tools.replaceChildren();
   action(tools, "Cancel", render);
+  const bends = points.map((_, i) =>
+    Number.isFinite(p.bends?.[i])
+      ? Math.max(-0.22, Math.min(0.22, p.bends[i]))
+      : 0,
+  );
+  let curved = bends.some(Boolean);
+  const toggle = action(tools, "Bend edges", () => {
+    curved = !curved;
+    draw();
+  });
+  function offset(i) {
+    const [x, y] = points[i],
+      [u, v] = points[(i + 1) % 4];
+    const k = curved ? bends[i] : 0;
+    return [(y - v) * k, (u - x) * k];
+  }
+  function position(i, t = 0.5) {
+    if (i < 4) return points[i];
+    const a = points[i - 4],
+      b = points[(i - 3) % 4],
+      delta = offset(i - 4);
+    return a.map(
+      (value, k) => value * (1 - t) + b[k] * t + 4 * t * (1 - t) * delta[k],
+    );
+  }
   const apply = action(
     tools,
     "Apply corners",
     () => {
       if (!valid(points)) return;
-      const result = straighten(source, points).toDataURL("image/jpeg", 0.95);
+      const result = straighten(
+        source,
+        points,
+        curved ? points.map((_, i) => offset(i)) : undefined,
+      ).toDataURL("image/jpeg", 0.95);
+      p.bends = curved ? bends : undefined;
       p.original = original;
       p.corners = points;
       p.src = result;
@@ -644,56 +687,141 @@ async function adjustCorners(p) {
   outline.append(polygon);
   frame.append(outline);
   area.replaceChildren(frame);
-  const handles = ["Top left", "Top right", "Bottom right", "Bottom left"].map(
-    (name, i) => {
-      const handle = document.createElement("button");
-      handle.setAttribute("aria-label", name + " corner");
-      frame.append(handle);
-      function move(x, y) {
+  const lens = canvas(256, 256);
+  lens.className = "loupe";
+  lens.hidden = true;
+  tools.append(lens);
+  function magnify(i) {
+    const [x, y] = position(i),
+      rect = frame.getBoundingClientRect();
+    const size = (112 * w) / rect.width / 3;
+    const ctx = lens.getContext("2d");
+    ctx.fillStyle = "#283145";
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.drawImage(
+      source,
+      x - size / 2,
+      y - size / 2,
+      size,
+      size,
+      0,
+      0,
+      256,
+      256,
+    );
+    ctx.beginPath();
+    for (const sign of [-1, 1]) {
+      ctx.moveTo(128 + sign * 7, 128);
+      ctx.lineTo(128 + sign * 42, 128);
+      ctx.moveTo(128, 128 + sign * 7);
+      ctx.lineTo(128, 128 + sign * 42);
+    }
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = "#102447";
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#46ffdb";
+    ctx.stroke();
+    const px = rect.left + (x / w) * rect.width,
+      py = rect.top + (y / h) * rect.height;
+    lens.style.left = Math.max(8, Math.min(innerWidth - 120, px - 56)) + "px";
+    lens.style.top = (py > 185 ? py - 170 : py + 58) + "px";
+    lens.hidden = false;
+  }
+  const handles = [
+    "Top left",
+    "Top right",
+    "Bottom right",
+    "Bottom left",
+    "Top",
+    "Right",
+    "Bottom",
+    "Left",
+  ].map((name, i) => {
+    const handle = document.createElement("button");
+    handle.setAttribute("aria-label", name + (i < 4 ? " corner" : " edge"));
+    if (i >= 4) handle.className = "bend";
+    frame.append(handle);
+    function move(x, y) {
+      if (i < 4)
         points[i] = [Math.max(0, Math.min(w, x)), Math.max(0, Math.min(h, y))];
-        draw();
+      else {
+        const [a, b] = points[i - 4],
+          [u, v] = points[(i - 3) % 4];
+        const dx = u - a,
+          dy = v - b;
+        const k =
+          ((y - b) * dx - (x - a) * dy) / Math.max(1, dx * dx + dy * dy);
+        bends[i - 4] = Math.max(-0.22, Math.min(0.22, k));
       }
-      handle.onpointerdown = (e) => handle.setPointerCapture(e.pointerId);
-      handle.onpointermove = (e) => {
-        if (!handle.hasPointerCapture(e.pointerId)) return;
-        const rect = frame.getBoundingClientRect();
-        move(
-          ((e.clientX - rect.left) * w) / rect.width,
-          ((e.clientY - rect.top) * h) / rect.height,
-        );
-      };
-      handle.onkeydown = (e) => {
-        const step = e.shiftKey ? 10 : 1;
-        const delta = {
-          ArrowUp: [0, -step],
-          ArrowDown: [0, step],
-          ArrowLeft: [-step, 0],
-          ArrowRight: [step, 0],
-        }[e.key];
-        if (delta) {
-          e.preventDefault();
-          move(points[i][0] + delta[0], points[i][1] + delta[1]);
-        }
-      };
-      return handle;
-    },
-  );
+      draw();
+      magnify(i);
+    }
+    handle.onpointerdown = (e) => {
+      handle.setPointerCapture(e.pointerId);
+      magnify(i);
+    };
+    handle.onlostpointercapture =
+      handle.onkeyup =
+      handle.onblur =
+        () => (lens.hidden = true);
+    handle.onpointermove = (e) => {
+      if (!handle.hasPointerCapture(e.pointerId)) return;
+      const rect = frame.getBoundingClientRect();
+      move(
+        ((e.clientX - rect.left) * w) / rect.width,
+        ((e.clientY - rect.top) * h) / rect.height,
+      );
+    };
+    handle.onkeydown = (e) => {
+      const step = e.shiftKey ? 10 : 1;
+      const delta = {
+        ArrowUp: [0, -step],
+        ArrowDown: [0, step],
+        ArrowLeft: [-step, 0],
+        ArrowRight: [step, 0],
+      }[e.key];
+      if (delta) {
+        e.preventDefault();
+        const [x, y] = position(i);
+        move(x + delta[0], y + delta[1]);
+      }
+    };
+    return handle;
+  });
   function draw() {
-    apply.disabled = !valid(points);
+    toggle.classList.toggle("active", curved);
+    toggle.setAttribute("aria-pressed", String(curved));
+    const boundary = curved
+      ? points.flatMap((_, i) =>
+          Array.from({ length: 40 }, (_, k) => position(i + 4, k / 40)),
+        )
+      : points;
+    apply.disabled =
+      !valid(points) ||
+      boundary.some(
+        ([x, y]) => x < -0.01 || y < -0.01 || x > w + 0.01 || y > h + 0.01,
+      );
     polygon.setAttribute(
       "points",
-      points.map((point) => point.join(",")).join(" "),
+      boundary.map((point) => point.join(",")).join(" "),
     );
     polygon.setAttribute("stroke", apply.disabled ? "#ff574e" : "#00edac");
     hint.textContent = apply.disabled
-      ? "Keep the four corners in order without crossing."
-      : "Drag each handle to a corner of the paper.";
-    const path = points.map(([x, y], i) => {
+      ? "Keep edges inside the photo and corners in order."
+      : curved
+        ? "Drag the orange handles to follow curved edges."
+        : "Drag each handle to a corner of the paper.";
+    handles.forEach((handle, i) => {
+      handle.hidden = i >= 4 && !curved;
+      const [x, y] = position(i);
       const left = (x / w) * 100 + "%",
         top = (y / h) * 100 + "%";
       Object.assign(handles[i].style, { left, top });
-      return left + " " + top;
     });
+    const path = boundary.map(
+      ([x, y]) => (x / w) * 100 + "% " + (y / h) * 100 + "%",
+    );
     mask.style.clipPath = "polygon(" + path.join(",") + ")";
   }
   draw();

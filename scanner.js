@@ -121,7 +121,7 @@ export function detect(source) {
 }
 
 // Project the unit square onto the detected quadrilateral with a homography.
-export function straighten(source, q) {
+export function straighten(source, q, bends) {
   const [a, b, c, d] = q;
   const w = Math.round(Math.max(distance(a, b), distance(d, c)));
   const h = Math.round(Math.max(distance(a, d), distance(b, c)));
@@ -146,13 +146,34 @@ export function straighten(source, q) {
       const s = (1 - u - v) / divisor,
         t = ((1 + g) * u) / divisor,
         r = ((1 + j) * v) / divisor;
+      let dx = 0,
+        dy = 0;
+      if (bends) {
+        // Blend the four parabolic edge offsets into the perspective map.
+        const top = (4 * u * (1 - u) * (1 + g) * (1 - v)) / (1 + g * u) ** 2;
+        const bottom =
+          (4 * u * (1 - u) * (1 + j) * (1 + j + g) * v) / (1 + j + g * u) ** 2;
+        const left = (4 * v * (1 - v) * (1 + j) * (1 - u)) / (1 + j * v) ** 2;
+        const right =
+          (4 * v * (1 - v) * (1 + g) * (1 + j + g) * u) / (1 + g + j * v) ** 2;
+        dx =
+          top * bends[0][0] +
+          right * bends[1][0] +
+          bottom * bends[2][0] +
+          left * bends[3][0];
+        dy =
+          top * bends[0][1] +
+          right * bends[1][1] +
+          bottom * bends[2][1] +
+          left * bends[3][1];
+      }
       const X = Math.min(
         sw - 1.001,
-        Math.max(0, a[0] * s + b[0] * t + d[0] * r - 0.5),
+        Math.max(0, a[0] * s + b[0] * t + d[0] * r + dx - 0.5),
       );
       const Y = Math.min(
         sh - 1.001,
-        Math.max(0, a[1] * s + b[1] * t + d[1] * r - 0.5),
+        Math.max(0, a[1] * s + b[1] * t + d[1] * r + dy - 0.5),
       );
       const fx = X % 1,
         fy = Y % 1,
