@@ -12,17 +12,24 @@ The library at / shows browser saves. Start a new project or import an editable 
 
 Share encrypts the visible pages and project name in your browser and temporarily stores the ciphertext in Vercel Runtime Cache. Choose 10 minutes, 30 minutes, 1 hour or 24 hours. The email option opens your email app with the link, code and expiry. Once the link appears the sender can close the app. Anyone with the code or link can open a copy until the displayed expiration time. The server checks expiry on each read and applies a matching cache lifetime to all parts. Temporary cache entries may be evicted early. Save important copies separately. A transfer can contain up to 96 MiB of serialized page data.
 
-Run npm ci and npm run dev. Open http://localhost:5173 on the same computer. Deploy the repository including api/transfer.js on Vercel for HTTPS sharing. Scanning and editing run in the browser. Static hosting alone does not support temporary links.
+Run `npm ci` and `npm run dev`. Open the local URL printed by Vite. Deploy the repository including api/transfer.js on Vercel for HTTPS sharing. Scanning and editing run in the browser. Static hosting alone does not support temporary links.
 
 Use + to add pages. Drag a rectangle on the preview after choosing Crop. Reset restores the imported page. Save in this browser stores the project in IndexedDB for this site and browser profile. Save again after edits. Download an editable .wavescan file to transfer projects. Project files contain original images even after cropping. Share the exported PDFs when only the visible crop should be shared.
 
 Image imports are normalized to JPEG with a maximum long edge of 2600 pixels. PDFs contain images. Large batches depend on device memory. Compact quality reduces image sizes before PDF creation.
 
-To test, install Chromium and WebKit with npx playwright install chromium webkit, leave the dev server running on port 5173 and run npm test in another terminal. The tests use a simulated camera in Chromium and image imports in WebKit.
-
 ## Development and verification
 
-Use Node 22.18 or later in the Node 22 series. Run `npm ci` and `npm run check` for lint, import and transfer tests, expiry checks and the production build. Install the browser engines with `npx playwright install chromium webkit`. Run `npm run dev` on localhost port 5173 in a separate terminal before running `npm test`, `node failures.mjs`, `node recovery.mjs` and `node share.mjs`. Keep SCAN_URL unset for local tests. The local transfer endpoint uses an in-memory cache. Production cache eviction can make a share unavailable before its expiration.
+Use Node 22.18 or later in the Node 22 series. Run `npm ci` and `npm run check` for lint, import and transfer tests, expiry checks and the production build. Install the browser engines with `npx playwright install chromium webkit`. Run `npm test` for Chromium and WebKit. The browser tests start Vite on an available port and close it when finished. No separate development server is needed. Chromium uses a simulated camera and WebKit uses image imports.
+
+To test an existing instance, set `SCAN_URL` to its absolute HTTP or HTTPS URL. Use a test environment you control because sharing tests upload temporary copies. In PowerShell:
+
+```powershell
+$env:SCAN_URL = Read-Host "WaveScan test URL"
+try { npm.cmd test } finally { Remove-Item Env:SCAN_URL }
+```
+
+The simulated Drive test and large-project test always use isolated local servers because they depend on injected settings or source files. The local transfer endpoint uses an in-memory cache. Production cache eviction can make a share unavailable before its expiration.
 
 ## Code map
 
@@ -33,4 +40,4 @@ Use Node 22.18 or later in the Node 22 series. Run `npm ci` and `npm run check` 
 
 ## Large project checks
 
-Run node large-project.mjs with the local server running on port 5173. It uses an isolated Chromium profile and synthetic pages to check the compact library listing, undo availability and a multi-part transfer. The library uses a cursor to read one record at a time and retains only metadata and small covers. Opening an item still loads its full history. PDF export uses binary JPEG data and ZIP creation adds one document at a time. Encryption and decryption still require the full payload in memory. The 96 MiB share limit remains in place.
+Run `node large-project.mjs`. It uses an isolated Chromium profile and synthetic pages to check the compact library listing, undo availability and a multi-part transfer. The library uses a cursor to read one record at a time and retains only metadata and small covers. Opening an item still loads its full history. PDF export uses binary JPEG data and ZIP creation adds one document at a time. Encryption and decryption still require the full payload in memory. The 96 MiB share limit remains in place.

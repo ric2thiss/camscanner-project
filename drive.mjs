@@ -1,124 +1,127 @@
-import { createServer } from "vite";
 import { chromium, webkit } from "playwright";
 import assert from "node:assert/strict";
-const server = await createServer({
-  define: {
-    "import.meta.env.VITE_GOOGLE_CLIENT_ID": JSON.stringify(
-      "test.apps.googleusercontent.com",
-    ),
-  },
-  server: { port: 5296, host: "127.0.0.1" },
-});
-await server.listen();
-try {
-  for (const engine of [chromium, webkit]) {
-    const browser = await engine.launch();
-    try {
-      let record,
-        version = 0;
-      const file = () => ({
-        id: "test-file",
-        version: String(version),
-        name: "Sample.wavescan",
-        modifiedTime: new Date().toISOString(),
-      });
-      async function device() {
-        const p = await browser.newPage({
-          viewport: { width: 375, height: 800 },
-          reducedMotion: "reduce",
+import { withTestSite } from "./test-site.mjs";
+
+await withTestSite(
+  async (siteUrl) => {
+    for (const engine of [chromium, webkit]) {
+      const browser = await engine.launch();
+      try {
+        let record,
+          version = 0;
+        const file = () => ({
+          id: "test-file",
+          version: String(version),
+          name: "Sample.wavescan",
+          modifiedTime: new Date().toISOString(),
         });
-        p.setDefaultTimeout(12000);
-        await p.route("https://accounts.google.com/gsi/client", (r) =>
-          r.fulfill({
-            contentType: "application/javascript",
-            body: 'window.google={accounts:{oauth2:{hasGrantedAllScopes:()=>true,initTokenClient:options=>({requestAccessToken:()=>options.callback({access_token:"mock",expires_in:3600})})}}}',
-          }),
+        async function device() {
+          const p = await browser.newPage({
+            viewport: { width: 375, height: 800 },
+            reducedMotion: "reduce",
+          });
+          p.setDefaultTimeout(12000);
+          await p.route("https://accounts.google.com/gsi/client", (r) =>
+            r.fulfill({
+              contentType: "application/javascript",
+              body: 'window.google={accounts:{oauth2:{hasGrantedAllScopes:()=>true,initTokenClient:options=>({requestAccessToken:()=>options.callback({access_token:"mock",expires_in:3600})})}}}',
+            }),
+          );
+          await p.route("https://www.googleapis.com/**", async (r) => {
+            const req = r.request(),
+              url = new URL(req.url());
+            const headers = {
+              "Access-Control-Allow-Origin": "*",
+              "Access-Control-Expose-Headers": "Location",
+              "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH",
+              "Access-Control-Allow-Headers":
+                "authorization,content-type,x-upload-content-length,x-upload-content-type",
+            };
+            if (req.method() === "OPTIONS")
+              return r.fulfill({ headers, status: 204 });
+            assert.equal(req.headers().authorization, "Bearer mock");
+            if (url.searchParams.has("uploadType")) {
+              if (req.method() === "POST")
+                assert.deepEqual(req.postDataJSON().parents, ["appDataFolder"]);
+              return r.fulfill({
+                headers: {
+                  ...headers,
+                  Location: "https://www.googleapis.com/session",
+                },
+              });
+            }
+            if (req.method() === "PUT") {
+              record = req.postDataJSON();
+              version++;
+            }
+            const json = url.searchParams.has("spaces")
+              ? { files: [file()] }
+              : url.searchParams.has("alt")
+                ? record
+                : file();
+            return r.fulfill({ headers, json });
+          });
+          await p.goto(siteUrl);
+          await p.waitForSelector("#splash", { state: "hidden" });
+          return p;
+        }
+        let p = await device();
+        const click = (name) =>
+          p.getByRole("button", { name, exact: true }).click();
+        await p.setInputFiles("#images", {
+          name: "scan.png",
+          mimeType: "image/png",
+          buffer: await p.screenshot(),
+        });
+        await p.waitForSelector("#preview canvas");
+        await click("Save");
+        await click("Google Drive autosave");
+        await click("Connect Google Drive");
+        await click("Enable Drive autosave");
+        await click("Sync now");
+        await click("Close");
+        await click("Grayscale");
+        await click("Rotate");
+        await click("Undo");
+        const synced = () =>
+          p
+            .locator("#driveStatus")
+            .filter({ hasText: "Drive synced" })
+            .waitFor();
+        await synced();
+        assert.equal(record.timeline[record.cursor].pages[0].filter, 2);
+        assert.equal(record.timeline[record.cursor + 1].pages[0].turn, 1);
+        await p.close();
+        p = await device();
+        await click("Google Drive");
+        await click("Connect Google Drive");
+        await p.click(".drive-file");
+        await synced();
+        await click("Redo");
+        await synced();
+        assert.equal(record.timeline[record.cursor].pages[0].turn, 1);
+        version++;
+        await click("Undo");
+        await p
+          .locator("#driveStatus")
+          .filter({ hasText: "Sync paused" })
+          .waitFor();
+        assert.equal(record.timeline[record.cursor].pages[0].turn, 1);
+        console.log(
+          engine.name(),
+          "simulated Drive autosave, restore, redo and conflict passed",
         );
-        await p.route("https://www.googleapis.com/**", async (r) => {
-          const req = r.request(),
-            url = new URL(req.url());
-          const headers = {
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Expose-Headers": "Location",
-            "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH",
-            "Access-Control-Allow-Headers":
-              "authorization,content-type,x-upload-content-length,x-upload-content-type",
-          };
-          if (req.method() === "OPTIONS")
-            return r.fulfill({ headers, status: 204 });
-          assert.equal(req.headers().authorization, "Bearer mock");
-          if (url.searchParams.has("uploadType")) {
-            if (req.method() === "POST")
-              assert.deepEqual(req.postDataJSON().parents, ["appDataFolder"]);
-            return r.fulfill({
-              headers: {
-                ...headers,
-                Location: "https://www.googleapis.com/session",
-              },
-            });
-          }
-          if (req.method() === "PUT") {
-            record = req.postDataJSON();
-            version++;
-          }
-          const json = url.searchParams.has("spaces")
-            ? { files: [file()] }
-            : url.searchParams.has("alt")
-              ? record
-              : file();
-          return r.fulfill({ headers, json });
-        });
-        await p.goto(server.resolvedUrls.local[0]);
-        await p.waitForSelector("#splash", { state: "hidden" });
-        return p;
+      } finally {
+        await browser.close();
       }
-      let p = await device();
-      const click = (name) =>
-        p.getByRole("button", { name, exact: true }).click();
-      await p.setInputFiles("#images", {
-        name: "scan.png",
-        mimeType: "image/png",
-        buffer: await p.screenshot(),
-      });
-      await p.waitForSelector("#preview canvas");
-      await click("Save");
-      await click("Google Drive autosave");
-      await click("Connect Google Drive");
-      await click("Enable Drive autosave");
-      await click("Sync now");
-      await click("Close");
-      await click("Grayscale");
-      await click("Rotate");
-      await click("Undo");
-      const synced = () =>
-        p.locator("#driveStatus").filter({ hasText: "Drive synced" }).waitFor();
-      await synced();
-      assert.equal(record.timeline[record.cursor].pages[0].filter, 2);
-      assert.equal(record.timeline[record.cursor + 1].pages[0].turn, 1);
-      await p.close();
-      p = await device();
-      await click("Google Drive");
-      await click("Connect Google Drive");
-      await p.click(".drive-file");
-      await synced();
-      await click("Redo");
-      await synced();
-      assert.equal(record.timeline[record.cursor].pages[0].turn, 1);
-      version++;
-      await click("Undo");
-      await p
-        .locator("#driveStatus")
-        .filter({ hasText: "Sync paused" })
-        .waitFor();
-      assert.equal(record.timeline[record.cursor].pages[0].turn, 1);
-      console.log(
-        engine.name(),
-        "simulated Drive autosave, restore, redo and conflict passed",
-      );
-    } finally {
-      await browser.close();
     }
-  }
-} finally {
-  await server.close();
-}
+  },
+  {
+    localOnly: true,
+    define: {
+      "import.meta.env.VITE_GOOGLE_CLIENT_ID": JSON.stringify(
+        "test.apps.googleusercontent.com",
+      ),
+    },
+  },
+);
