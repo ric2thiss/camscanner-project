@@ -1,12 +1,16 @@
-import { zipSync } from "fflate";
+import { Zip, ZipDeflate } from "fflate";
 import { processPage } from "./imaging.js";
 async function pdf(pages, quality) {
   const { PDFDocument } = await import("pdf-lib");
   const doc = await PDFDocument.create();
   for (const page of pages) {
     const c = await processPage(page);
-    const img = await doc.embedJpg(c.toDataURL("image/jpeg", quality));
+    const blob = await new Promise((resolve) =>
+      c.toBlob(resolve, "image/jpeg", quality),
+    );
     c.width = 0;
+    if (!blob) throw Error("Could not encode this page. Try compact quality.");
+    const img = await doc.embedJpg(await blob.arrayBuffer());
     const scale = 842 / Math.max(img.width, img.height),
       width = img.width * scale,
       height = img.height * scale;
@@ -55,19 +59,32 @@ export function openExport({
         status.textContent = "Preparing PDF…";
         let blob, name;
         if (type === "zip" || type === "files") {
-          const files = {};
+          const downloads = [],
+            parts = [];
+          const zip =
+            type === "zip"
+              ? new Zip((error, data) => {
+                  if (error) throw error;
+                  parts.push(new Blob([data]));
+                })
+              : null;
           for (let i = 0; i < pages.length; i++) {
             if (!modal.open || !status.isConnected) return;
             status.textContent =
               "Preparing page " + (i + 1) + " of " + pages.length;
-            files[names[i]] = await pdf([pages[i]], q);
+            const data = await pdf([pages[i]], q);
+            if (zip) {
+              const entry = new ZipDeflate(names[i], { level: 1 });
+              zip.add(entry);
+              entry.push(data, true);
+            } else
+              downloads.push([
+                new Blob([data], { type: "application/pdf" }),
+                names[i],
+              ]);
           }
           if (!modal.open || !status.isConnected) return;
           if (type === "files") {
-            const downloads = Object.entries(files).map(([name, data]) => [
-              new Blob([data], { type: "application/pdf" }),
-              name,
-            ]);
             status.textContent =
               "Download each PDF below. If your browser blocks multiple downloads, use the individual buttons.";
             if (downloads.length > 1)
@@ -88,7 +105,8 @@ export function openExport({
               );
             return;
           }
-          blob = new Blob([zipSync(files)], { type: "application/zip" });
+          zip.end();
+          blob = new Blob(parts, { type: "application/zip" });
           name = base + ".zip";
         } else {
           blob = new Blob(

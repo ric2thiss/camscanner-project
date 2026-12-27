@@ -30,3 +30,7 @@ Use Node 22.18 or later in the Node 22 series. Run `npm ci` and `npm run check` 
 - `scanner.js` and `spread.js` handle detection and page geometry. `imaging.js` and `filters.js` render pages for preview and export.
 - `autosave.js` stores history snapshots. `project-import.js` checks imported archives before replacing the active project. Keep legacy single-state files compatible when changing the archive format.
 - `drive-panel.js` manages the Drive interface. `drive.js` manages authorization and queued transfers. `export.js` handles downloads. `share.js` and `api/transfer.js` handle temporary sharing.
+
+## Large project checks
+
+Run node large-project.mjs with the local server running on port 5173. It uses an isolated Chromium profile and synthetic pages to check the compact library listing, undo availability and a multi-part transfer. The library uses a cursor to read one record at a time and retains only metadata and small covers. Opening an item still loads its full history. PDF export uses binary JPEG data and ZIP creation adds one document at a time. Encryption and decryption still require the full payload in memory. The 96 MiB share limit remains in place.

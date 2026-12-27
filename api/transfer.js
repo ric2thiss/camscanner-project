@@ -1,6 +1,8 @@
+import { clientKey, makeLimiter } from "../rate-limit.js";
 import { getCache } from "@vercel/functions";
 import { createHash } from "node:crypto";
 
+const limiter = makeLimiter();
 const MAX_REQUEST_BYTES = 1450000;
 const OPERATIONS = new Set(["create", "read", "write", "publish", "revoke"]);
 async function parseRequest(req) {
@@ -49,6 +51,13 @@ export default async function transfer(req, res) {
     res.statusCode = status;
     res.end(JSON.stringify(data));
   }
+  function limited(seconds) {
+    res.setHeader("Retry-After", String(seconds));
+    return reply(429, { retryAfter: seconds });
+  }
+  const client = clientKey(req);
+  const flood = limiter.take("requests-" + client, 360, 60);
+  if (flood) return limited(flood);
   if (req.headers["sec-fetch-site"] === "cross-site") return reply(403);
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
@@ -65,6 +74,20 @@ export default async function transfer(req, res) {
     const { body, error } = await parseRequest(req);
     if (error) return reply(error);
     const { id, op, index, count, data, owner } = body;
+    const wait =
+      op === "revoke"
+        ? limiter.take("stop-" + client, 30, 60)
+        : limiter.take("parts-" + client, 240, 60);
+    if (wait) return limited(wait);
+    const limits = getCache({ namespace: "wavescan-limits-v1" });
+    let retry = 0;
+    if (op === "create")
+      retry = await limiter.shared(limits, "create-" + client, 10, 600);
+    if (op === "publish")
+      retry = await limiter.shared(limits, "publish-" + client, 20, 600);
+    if (op === "read" && index === 0)
+      retry = await limiter.shared(limits, "open-" + client, 40, 60);
+    if (retry) return limited(retry);
     const cache = getCache({ namespace: "wavescan-upload-v1" });
     const meta = await cache.get(id);
     const now = Date.now();

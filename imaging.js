@@ -30,6 +30,7 @@ export async function processPage(p, maxSize = Infinity) {
   ctx.translate(c.width / 2, c.height / 2);
   ctx.rotate((p.turn * Math.PI) / 2);
   ctx.drawImage(im, x, y, w, h, -width / 2, -height / 2, width, height);
+  im.removeAttribute("src");
   if (p.filter || p.adjustments)
     enhance(ctx, c.width, c.height, p.filter, p.adjustments);
   return c;
@@ -41,4 +42,5 @@ export function thumbnail(p, c) {
   );
   thumb.getContext("2d").drawImage(c, 0, 0, thumb.width, thumb.height);
   p.thumb = thumb.toDataURL("image/jpeg");
+  thumb.width = 0;
 }

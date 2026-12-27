@@ -54,6 +54,14 @@ export function share(options) {
       await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
       return request(op, params, attempt + 1);
     }
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get("Retry-After")) || 60;
+      throw Error(
+        "Sharing limit reached on this network. Try again in " +
+          seconds +
+          " seconds.",
+      );
+    }
     if (!response.ok)
       throw Error(
         response.status === 404
@@ -76,13 +84,29 @@ export function share(options) {
   async function send() {
     popup("Share project");
     const status = note("Preparing visible pages…");
-    const pages = [];
-    for (const page of project.pages) {
-      const canvas = await processPage(page);
+    const parts = [
+      new Blob(['{"name":', JSON.stringify(project.name), ',"pages":[']),
+    ];
+    let size = parts[0].size + 2 + 28;
+    for (const [index, page] of project.pages.entries()) {
       if (signal.aborted) return;
-      pages.push(canvas.toDataURL("image/jpeg", 0.95));
-      canvas.width = 0;
+      status.textContent =
+        "Preparing page " + (index + 1) + " of " + project.pages.length + "…";
+      const canvas = await processPage(page);
+      try {
+        if (signal.aborted) return;
+        const image = canvas.toDataURL("image/jpeg", 0.95);
+        if (!image.startsWith("data:image/jpeg;"))
+          throw Error("Could not prepare this page.");
+        size += image.length + (index ? 3 : 2);
+        if (size > 96 * chunkSize)
+          throw Error("This copy exceeds 96 MB. Share fewer pages at a time.");
+        parts.push(new Blob([index ? ',"' : '"', image, '"']));
+      } finally {
+        canvas.width = 0;
+      }
     }
+    parts.push("]}");
     const secret = Array.from(
       crypto.getRandomValues(new Uint8Array(20)),
       (x) => alphabet[x % 32],
@@ -91,19 +115,21 @@ export function share(options) {
       x.toString(16).padStart(2, "0"),
     ).join("");
     const { id, key } = await credentials(secret);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const data = encoder.encode(JSON.stringify({ name: project.name, pages }));
-    if (data.length + 28 > 96 * chunkSize)
-      throw Error("This copy exceeds 96 MB. Share fewer pages at a time.");
-    const bytes = new Uint8Array(data.length + 28);
-    bytes.set(iv);
-    bytes.set(
-      new Uint8Array(
-        await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, data),
-      ),
-      12,
-    );
-    const count = Math.ceil(bytes.length / chunkSize);
+    async function prepareUpload() {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const payload = new Blob(parts);
+      parts.length = 0;
+      if (signal.aborted) return;
+      const encrypted = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv },
+        key,
+        await payload.arrayBuffer(),
+      );
+      return new Blob([iv, encrypted]);
+    }
+    const bytes = await prepareUpload();
+    if (signal.aborted) return;
+    const count = Math.ceil(bytes.size / chunkSize);
     status.textContent =
       "Uploading encrypted copy… Keep this window open until the link appears.";
     await request("create", {
@@ -122,7 +148,11 @@ export function share(options) {
           owner,
           index,
           data: base64(
-            bytes.subarray(index * chunkSize, (index + 1) * chunkSize),
+            new Uint8Array(
+              await bytes
+                .slice(index * chunkSize, (index + 1) * chunkSize)
+                .arrayBuffer(),
+            ),
           ),
         });
         status.textContent = "Uploaded " + ++done + " of " + count + " parts…";
@@ -213,9 +243,8 @@ export function share(options) {
           await request("revoke", { id, owner });
           popup("Sharing stopped");
           note("This link and code no longer work.");
-        } catch {
-          status.textContent =
-            "Could not confirm removal. Try again or wait for expiry.";
+        } catch (error) {
+          status.textContent = "Could not confirm removal. " + error.message;
         }
       },
       "outline",
@@ -246,22 +275,32 @@ export function share(options) {
     popup("Opening shared project");
     const status = note("Downloading encrypted pages…");
     const { id, key } = await credentials(secret);
-    const chunks = [];
-    let count = 1;
-    for (let index = 0; index < count; index++) {
-      const part = await request("read", { id, index });
-      chunks.push(readPart(part, index, count));
-      count = part.count;
-      status.textContent =
-        "Downloaded " + (index + 1) + " of " + count + " parts…";
+    async function downloadProject() {
+      let buffer,
+        length = 0;
+      let count = 1;
+      for (let index = 0; index < count; index++) {
+        const part = await request("read", { id, index });
+        const chunk = readPart(part, index, count);
+        if (!buffer)
+          buffer = new Uint8Array(
+            part.count === 1 ? chunk.length : part.count * chunkSize,
+          );
+        buffer.set(chunk, length);
+        length += chunk.length;
+        count = part.count;
+        status.textContent =
+          "Downloaded " + (index + 1) + " of " + count + " parts…";
+      }
+      const bytes = buffer.subarray(0, length);
+      const plain = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: bytes.slice(0, 12) },
+        key,
+        bytes.subarray(12),
+      );
+      return JSON.parse(new TextDecoder().decode(plain));
     }
-    const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
-    const plain = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: bytes.slice(0, 12) },
-      key,
-      bytes.subarray(12),
-    );
-    const data = JSON.parse(new TextDecoder().decode(plain));
+    const data = await downloadProject();
     if (
       typeof data.name !== "string" ||
       !Array.isArray(data.pages) ||

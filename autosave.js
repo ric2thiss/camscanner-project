@@ -95,3 +95,33 @@ export async function db(method, arg) {
     tx.onabort = () => reject(tx.error);
   });
 }
+
+// IndexedDB materializes only the current cursor value. Keep small cover
+// thumbnails and metadata here, then fetch history when the user opens a scan.
+export async function listProjects() {
+  const database = await open();
+  return new Promise((resolve, reject) => {
+    const summaries = [];
+    const tx = database.transaction("projects", "readonly");
+    const request = tx.objectStore("projects").openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const record = cursor.value;
+      const state = record.timeline?.[record.cursor] ?? record;
+      const first = state.pages[0];
+      const ref = first?.thumb ?? first?.src;
+      const image = record.timeline ? record.images[ref] : ref;
+      summaries.push({
+        id: record.id,
+        updated: record.updated,
+        name: state.name,
+        count: state.pages.length,
+        cover: image?.length <= 160000 ? image : null,
+      });
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve(summaries);
+    tx.onabort = () => reject(tx.error);
+  });
+}

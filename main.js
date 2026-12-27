@@ -42,7 +42,7 @@ import { createCamera } from "./camera.js";
 import { createPageEditor } from "./page-editor.js";
 import { createDrivePanel } from "./drive-panel.js";
 import { reviewSpine, renderLeaf } from "./spread.js";
-import { archive, unpack, db } from "./autosave.js";
+import { archive, unpack, db, listProjects } from "./autosave.js";
 import * as drive from "./drive.js";
 const icons = {
   Cloud,
@@ -110,6 +110,9 @@ function action(parent, label, fn, kind = "", symbol = "") {
   parent.append(b);
   return b;
 }
+modal.addEventListener("close", () => {
+  if (!modal.open) modal.replaceChildren();
+});
 function popup(title) {
   modal.replaceChildren();
   const h = document.createElement("div");
@@ -480,6 +483,8 @@ async function renderEditor() {
   list.replaceChildren();
   tools.replaceChildren();
   filters.replaceChildren();
+  for (const canvas of $("preview").querySelectorAll("canvas"))
+    canvas.width = 0;
   $("preview").replaceChildren();
   if (!p) {
     action(list, "Add a page", () => $("plus").click(), "blank", "files");
@@ -500,6 +505,7 @@ async function renderEditor() {
       i === index ? "active" : "",
     );
     b.innerHTML = '<img alt=""><small>' + (i + 1) + "</small>";
+    b.firstChild.loading = "lazy";
     b.firstChild.src = page.thumb || page.src;
     const check = document.createElement("input");
     check.type = "checkbox";
@@ -625,7 +631,10 @@ async function renderEditor() {
   );
   paint();
   const c = await processPage(p);
-  if (token !== revision) return;
+  if (token !== revision) {
+    c.width = 0;
+    return;
+  }
   $("preview").append(c);
   enableZoom(c);
   updateScope();
@@ -708,6 +717,13 @@ async function showHome() {
   selectedPages.clear();
   resetHistory();
   revision++;
+  clearZoom();
+  $("toolbar").replaceChildren();
+  $("filters").replaceChildren();
+  for (const canvas of $("preview").querySelectorAll("canvas"))
+    canvas.width = 0;
+  $("preview").replaceChildren();
+  $("pages").replaceChildren();
   $("studio").hidden = true;
   $("home").hidden = false;
   if (!location.hash.startsWith("#receive="))
@@ -716,7 +732,7 @@ async function showHome() {
   list.textContent = "Loading projects…";
   $("search").value = "";
   try {
-    const saved = (await db("getAll")).sort(
+    const saved = (await listProjects()).sort(
       (a, b) => (b.updated || b.id) - (a.updated || a.id),
     );
     if ($("home").hidden) return;
@@ -730,32 +746,43 @@ async function showHome() {
       for (const record of saved.filter((p) =>
         p.name.toLowerCase().includes($("search").value.trim().toLowerCase()),
       )) {
-        const p = record.timeline ? record.timeline[record.cursor] : record;
+        const p = record;
         const row = document.createElement("div");
         row.className = "saved-item";
         const open = action(
           row,
           p.name,
-          () => {
-            const savedScan = unpack(record);
+          async () => {
+            open.disabled = true;
+            open.setAttribute("aria-busy", "true");
+            let full;
+            try {
+              full = await db("get", record.id);
+            } finally {
+              open.disabled = false;
+              open.removeAttribute("aria-busy");
+            }
+            if (!row.isConnected || $("home").hidden) return;
+            if (!full) throw Error("This project is no longer available.");
+            const savedScan = unpack(full);
             load(savedScan.project, savedScan);
           },
           "saved-open",
         );
         open.replaceChildren();
-        if (p.pages.length) {
+        if (record.cover) {
           const img = document.createElement("img");
           img.alt = "";
-          const cover = p.pages[0].thumb ?? p.pages[0].src;
-          img.src = record.timeline ? record.images[cover] : cover;
+          img.loading = "lazy";
+          img.src = record.cover;
           open.append(img);
         } else open.innerHTML = icon("files");
         const title = document.createElement("span");
         title.textContent = p.name;
         const details = document.createElement("p");
         details.textContent =
-          p.pages.length +
-          (p.pages.length === 1 ? " page" : " pages") +
+          record.count +
+          (record.count === 1 ? " page" : " pages") +
           " · " +
           new Date(record.updated || record.id).toLocaleString(undefined, {
             month: "short",
@@ -1089,6 +1116,7 @@ function clearZoom() {
   $("scope").hidden = true;
   $("scope").replaceChildren();
   zoomObserver?.disconnect();
+  zoomObserver = undefined;
   $("zoom").hidden = true;
   $("zoom").replaceChildren();
   $("preview").classList.remove("reading");

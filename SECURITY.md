@@ -14,5 +14,20 @@ Scope includes tracked dependency metadata, browser and server data boundaries, 
 
 - Only open expected projects. Large archives still require memory for JSON parsing, images and history. Limits on individual images do not cap total browser memory.
 - Local projects and downloaded archives include originals and undo history. They are readable to someone with access to the browser profile or file. Share a rendered copy when recipients should only receive visible pages.
-- Anyone with a share code can save a copy until expiration or revocation. Deleting a link cannot remove copies already downloaded. Temporary cache entries may be evicted early. The public transfer endpoint has no distributed per-user quota. Monitor account usage and free-tier limits.
+- Anyone with a share code can save a copy until expiration or revocation. Deleting a link cannot remove copies already downloaded. Temporary cache entries may be evicted early. The public transfer endpoint uses best-effort IP limits described below. Monitor account usage and free-tier limits.
 - Repeat npm audit and npm run check after dependency changes. See README for browser tests. Drive operations use simulated endpoints in tests. Confirm real account consent separately after changes to Google configuration.
+
+## Sharing limits
+
+Fixed windows begin with the first request. Users on the same public IP share allowances. HTTP 429 includes Retry-After in seconds. The app does not automatically retry throttled requests.
+
+| Operation | Requests | Window |
+| --- | ---: | --- |
+| Start an upload | 10 | 10 minutes |
+| Publish an upload | 20 | 10 minutes |
+| Read the first part, including retries | 40 | 1 minute |
+| Transfer operations excluding revocation | 240 | 1 minute |
+| Revoke | 30 | 1 minute |
+| All requests, including malformed requests and revocation | 360 | 1 minute |
+
+The first three limits use the existing Runtime Cache plus local counters. Concurrent requests are serialized per key in one instance. Cache eviction, separate regions and non-atomic updates between instances mean the shared limits are approximate. The last three limits are per running instance. Revocation has its own allowance within the overall ceiling. Counters use a hash of the network address. Development uses the socket address. No new database or paid firewall is required.

@@ -44,6 +44,7 @@ for (const engine of [chromium, webkit]) {
     p = await ctx.newPage();
     await p.goto(url);
     await p.click(".saved-open");
+    await p.waitForSelector("#preview canvas");
     assert.equal(await p.locator("#pages img").count(), 1);
     await click("Undo");
     await saved();
