@@ -34,13 +34,22 @@ export function share(options) {
     modal.append(p);
     return p;
   }
-  async function request(op, params) {
+  async function request(op, params, attempt = 0) {
     const response = await fetch("/api/transfer", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ op, ...params }),
       signal,
     });
+    if (
+      !response.ok &&
+      (response.status === 404 || response.status >= 500) &&
+      attempt < 3 &&
+      ["write", "read", "publish"].includes(op)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+      return request(op, params, attempt + 1);
+    }
     if (!response.ok)
       throw Error(
         response.status === 404

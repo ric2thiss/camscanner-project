@@ -7,6 +7,10 @@ try {
   const url = process.env.SCAN_URL || "http://localhost:5173/";
   for (const p of [sender, receiver]) {
     p.setDefaultTimeout(20000);
+    p.on("response", (response) => {
+      if (response.url().endsWith("/api/transfer"))
+        console.log(response.request().postDataJSON().op, response.status());
+    });
     p.on("pageerror", (e) => console.log(e.message));
     p.on("console", (m) => {
       if (m.type() === "error") console.log(m.text().slice(0, 100));
