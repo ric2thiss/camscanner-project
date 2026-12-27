@@ -197,18 +197,22 @@ async function decode(src) {
   await im.decode();
   return im;
 }
-async function processPage(p) {
+async function processPage(p, maxSize = Infinity) {
   const im = await decode(p.src);
   const [x, y, w, h] = p.rect || [0, 0, im.width, im.height];
-  const c = p.turn % 2 ? canvas(h, w) : canvas(w, h),
+  const scale = Math.min(1, maxSize / Math.max(w, h));
+  const width = Math.max(1, Math.round(w * scale)),
+    height = Math.max(1, Math.round(h * scale));
+  const c = p.turn % 2 ? canvas(height, width) : canvas(width, height),
     ctx = c.getContext("2d");
   ctx.translate(c.width / 2, c.height / 2);
   ctx.rotate((p.turn * Math.PI) / 2);
-  ctx.drawImage(im, x, y, w, h, -w / 2, -h / 2, w, h);
-  if (p.filter) enhance(ctx, c.width, c.height, p.filter);
+  ctx.drawImage(im, x, y, w, h, -width / 2, -height / 2, width, height);
+  if (p.filter || p.adjustments)
+    enhance(ctx, c.width, c.height, p.filter, p.adjustments);
   return c;
 }
-import { enhance } from "./filters.js";
+import { enhance, controls } from "./filters.js";
 import { detect, straighten, edgeCurve } from "./scanner.js";
 import { reviewSpine, renderLeaf } from "./spread.js";
 let bookImport = false;
@@ -625,6 +629,7 @@ async function render() {
   cropBtn.disabled = true;
   tool("Reset page", "undo-2", () => {
     p.turn = p.filter = 0;
+    delete p.adjustments;
     if (p.original) {
       p.src = p.original;
       delete p.original;
@@ -1265,7 +1270,24 @@ $("file").onchange = async (e) => {
         throw Error();
     }
     for (const page of p.pages) {
-      if (page.rect || page.turn || page.filter)
+      if (page.adjustments !== undefined) {
+        if (
+          !page.adjustments ||
+          typeof page.adjustments !== "object" ||
+          Array.isArray(page.adjustments)
+        )
+          throw Error();
+        for (const key of controls) {
+          const value = page.adjustments[key] ?? 0;
+          if (
+            !Number.isInteger(value) ||
+            value > 100 ||
+            value < (["Brightness", "Contrast"].includes(key) ? -100 : 0)
+          )
+            throw Error();
+        }
+      }
+      if (page.rect || page.turn || page.filter || page.adjustments)
         thumbnail(page, await processPage(page));
     }
     p.id = Date.now();
@@ -1353,6 +1375,118 @@ $("exportBtn").onclick = () => {
   option("Page " + (index + 1) + " only · PDF", "one");
   option("Separate PDFs · ZIP", "zip");
 };
+async function applyEverywhere(settings) {
+  const owner = project;
+  const pending = owner.pages.map((page) => ({ ...page, ...settings }));
+  popup("Updating pages");
+  const status = document.createElement("p");
+  modal.append(status);
+  for (const [i, page] of pending.entries()) {
+    status.textContent =
+      "Updating page " + (i + 1) + " of " + pending.length + "…";
+    const preview = await processPage(page, 540);
+    if (!modal.open || !status.isConnected || owner !== project) return;
+    thumbnail(page, preview);
+    preview.width = 0;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  if (!modal.open || !status.isConnected || owner !== project) return;
+  project.pages = pending;
+  modal.close();
+  change();
+  notify("Applied to all " + pending.length + " pages");
+}
+async function adjustTones() {
+  const page = current(),
+    token = revision;
+  const raw = await processPage(
+    { ...page, filter: 0, adjustments: undefined },
+    1100,
+  );
+  if (token !== revision) return;
+  popup("Adjust image");
+  const body = document.createElement("div");
+  body.className = "tones";
+  const preview = canvas(raw.width, raw.height),
+    ctx = preview.getContext("2d");
+  const panel = document.createElement("div");
+  const photo = document.createElement("div");
+  photo.className = "tone-photo";
+  photo.append(preview);
+  body.append(photo, panel);
+  modal.append(body);
+  const summary = document.createElement("p");
+  summary.textContent = "Page " + (index + 1) + " · " + presets[page.filter];
+  panel.append(summary);
+  let frame;
+  const settings = {};
+  function paintPreview() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (!modal.open || !body.isConnected) return;
+      ctx.drawImage(raw, 0, 0);
+      enhance(ctx, raw.width, raw.height, page.filter, settings);
+    });
+  }
+  for (const key of controls) {
+    const label = document.createElement("label"),
+      range = document.createElement("input"),
+      out = document.createElement("output");
+    range.type = "range";
+    range.min = ["Brightness", "Contrast"].includes(key) ? -100 : 0;
+    range.max = 100;
+    range.value = page.adjustments?.[key] ?? 0;
+    range.setAttribute("aria-label", key);
+    range.oninput = () => {
+      settings[key] = Number(range.value);
+      out.value = range.value;
+      paintPreview();
+    };
+    label.append(key, out, range);
+    panel.append(label);
+    range.oninput();
+  }
+  action(
+    panel,
+    "Reset sliders",
+    () =>
+      panel.querySelectorAll("input").forEach((i) => {
+        i.value = 0;
+        i.oninput();
+      }),
+    "outline",
+  );
+  if (project.pages.length > 1) {
+    const note = document.createElement("p");
+    note.textContent =
+      "Applying these sliders to all pages replaces their slider values and keeps their filters.";
+    note.style.fontSize = "13px";
+    modal.append(note);
+  }
+  const actions = document.createElement("div");
+  actions.className = "tone-actions";
+  modal.append(actions);
+  const values = () =>
+    Object.values(settings).some(Boolean) ? { ...settings } : undefined;
+  action(actions, "Cancel", () => modal.close());
+  if (project.pages.length > 1)
+    action(
+      actions,
+      "Apply to all pages",
+      () => applyEverywhere({ adjustments: values() }),
+      "outline",
+    );
+  action(
+    actions,
+    "Apply to this page",
+    () => {
+      page.adjustments = values();
+      modal.close();
+      change();
+    },
+    "primary",
+  );
+}
 let zoomObserver;
 function clearZoom() {
   zoomObserver?.disconnect();
@@ -1387,6 +1521,27 @@ function enableZoom(c) {
     "icon",
     "zoom-in",
   );
+  const page = current();
+  action(bar, "Adjust", adjustTones, page.adjustments ? "active" : "");
+  if (project.pages.length > 1)
+    action(bar, "Apply filter to all", () => {
+      popup("Apply filter to all pages?");
+      const note = document.createElement("p");
+      note.textContent =
+        "Use " +
+        presets[page.filter] +
+        " on all " +
+        project.pages.length +
+        " pages. Each page keeps its manual adjustments.";
+      modal.append(note);
+      action(
+        modal,
+        "Apply to all pages",
+        () => applyEverywhere({ filter: page.filter }),
+        "primary",
+      );
+      action(modal, "Cancel", () => modal.close(), "outline");
+    });
   function set(value) {
     const x = (area.scrollLeft + area.clientWidth / 2) / area.scrollWidth,
       y = (area.scrollTop + area.clientHeight / 2) / area.scrollHeight;
@@ -1446,6 +1601,8 @@ window.addEventListener("hashchange", openLink);
 openLink();
 
 const keys = {
+  Adjust: "T",
+  "Apply filter to all": "F",
   "Keyboard shortcuts": "?",
   "My scans": "H",
   "New project": "N",

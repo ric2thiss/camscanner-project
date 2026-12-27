@@ -926,3 +926,97 @@ kbd {
     height: 38px;
   }
 }
+dialog:has(.tones) {
+  width: min(920px, 96vw);
+  max-height: 95dvh;
+}
+.tones {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 265px;
+  gap: 22px;
+  margin: 18px 0;
+}
+.tone-photo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  border-radius: 12px;
+  height: min(58dvh, 540px);
+  padding: 12px;
+}
+.tones label {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  margin: 14px 0 5px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.tones output {
+  font-variant-numeric: tabular-nums;
+  color: var(--blue);
+}
+.tones input[type="range"] {
+  grid-column: 1/-1;
+  width: 100%;
+  margin: 0;
+  height: 32px;
+  padding: 0;
+  accent-color: var(--blue);
+  box-shadow: none;
+  border: none;
+}
+.tone-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#zoom button:nth-child(4) {
+  border-left: 1px solid var(--edge);
+  border-radius: 0;
+  margin-left: 8px;
+  color: var(--blue);
+}
+@media (max-width: 700px) {
+  #zoom button {
+    font-size: 12px;
+    padding: 0 6px;
+  }
+  #zoom button:nth-child(2) {
+    width: 62px;
+  }
+  #zoom button:nth-child(4) {
+    margin-left: 0;
+  }
+  dialog:has(.tones) {
+    padding: 14px;
+  }
+  .tones {
+    display: block;
+    margin: 8px 0;
+  }
+  .tones label {
+    margin: 5px 0;
+  }
+  .tones p {
+    font-size: 13px;
+  }
+  .tone-photo {
+    height: clamp(145px, 32dvh, 310px);
+    margin-bottom: 8px;
+  }
+  .tones button {
+    height: 32px;
+    font-size: 12px;
+  }
+  .tone-actions {
+    gap: 6px;
+  }
+  .tone-actions button {
+    font-size: 12px;
+    padding: 0 8px;
+    flex: auto;
+  }
+}

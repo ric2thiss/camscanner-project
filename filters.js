@@ -1,5 +1,10 @@
 // Estimate local paper brightness using bright pixels in overlapping neighborhoods.
-export function enhance(ctx, w, h, mode) {
+export const controls = ["Brightness", "Contrast", "Sharpness", "Whiteness"];
+export function enhance(ctx, w, h, mode, adjustments = {}) {
+  const brightness = (adjustments.Brightness || 0) * 1.6;
+  const contrast = 2 ** ((adjustments.Contrast || 0) / 65);
+  const sharpness = (adjustments.Sharpness || 0) / 40;
+  const white = (adjustments.Whiteness || 0) / 100;
   const pixels = ctx.getImageData(0, 0, w, h),
     d = pixels.data;
   const gray = new Uint8Array(w * h);
@@ -61,6 +66,15 @@ export function enhance(ctx, w, h, mode) {
         if (mode === 3) d[j] = ink > 0.145 || l < 48 ? 0 : 255;
         if (mode === 4) d[j] = l < 45 ? 0 : 255 - 470 * (ink - 0.035);
         if (mode === 5) d[j] += detail * 1.4;
+        if (white || brightness || sharpness || contrast !== 1) {
+          const tone = d[j] + detail * sharpness;
+          const paperTone = 255 - 390 * (ink - 0.04);
+          const highlights = Math.max(0, Math.min(1, (tone - 55) / 85));
+          const lifted =
+            tone +
+            white * highlights * Math.max(0, Math.min(255, paperTone) - tone);
+          d[j] = (lifted - 128) * contrast + 128 + brightness;
+        }
       }
     }
   ctx.putImageData(pixels, 0, 0);
