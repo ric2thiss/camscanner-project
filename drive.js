@@ -1,7 +1,8 @@
 const scope = "https://www.googleapis.com/auth/drive.appdata";
 const api = "https://www.googleapis.com/drive/v3/files";
 const upload = "https://www.googleapis.com/upload/drive/v3/files";
-const fields = "id,name,version,modifiedTime";
+const fields =
+  "id,name,version,modifiedTime,headRevisionId,sha256Checksum,appProperties";
 // Public browser client supplied at build time. Never put a client secret here.
 const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 let script, session;
@@ -82,6 +83,7 @@ async function request(url, options = {}) {
     throw Error(
       "Backup unavailable. Check the Google account or start a new backup.",
     );
+  if (response.status === 412) throw new RevisionConflict();
   if (!response.ok)
     throw Error(
       "Drive request failed (" +
@@ -108,26 +110,69 @@ export async function list() {
 }
 export async function read(file) {
   const url = api + "/" + encodeURIComponent(file.id);
-  const data = await (await request(url + "?alt=media")).json();
-  await check(file);
-  return data;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = await metadata(file);
+    const data = await (await request(url + "?alt=media")).json();
+    const after = await metadata(file);
+    if (sameContent(before, after)) {
+      Object.assign(file, after);
+      return data;
+    }
+  }
+  throw Error("Drive is still updating this backup. Try again in a moment.");
+}
+class RevisionConflict extends Error {}
+
+// Drive versions also advance for metadata changes. Prefer the actual content.
+function sameContent(a, b) {
+  for (const key of ["sha256Checksum", "headRevisionId", "version"]) {
+    if (a[key] && b[key]) return a[key] === b[key];
+  }
+  return false;
+}
+async function metadata(file) {
+  const response = await request(
+    api + "/" + encodeURIComponent(file.id) + "?fields=" + fields + ",trashed",
+  );
+  const meta = await response.json();
+  if (meta.trashed || !meta.version)
+    throw Error(
+      "Drive backup unavailable. Check the original backup before retrying.",
+    );
+  return { ...meta, etag: response.headers.get("etag") };
 }
 async function check(file) {
-  const meta = await (
-    await request(
-      api + "/" + encodeURIComponent(file.id) + "?fields=version,trashed",
-    )
-  ).json();
-  if (meta.trashed || meta.version !== file.version)
-    throw Error(
-      "Drive has a different version. Your local copy is separate. Open the latest from My scans or start a new backup.",
-    );
+  const current = await metadata(file);
+  if (!sameContent(file, current)) throw new RevisionConflict();
+  return current;
 }
-export async function write(record, file) {
-  if (file) await check(file);
+export async function write(
+  record,
+  file,
+  copyLabel = file?.appProperties?.waveCopy,
+) {
+  const active = session;
+  try {
+    return await uploadArchive(record, file, copyLabel, active);
+  } catch (error) {
+    if (!(error instanceof RevisionConflict) || !file || session !== active)
+      throw error;
+    // Never replay a stale timeline over another device's work.
+    const label =
+      new Date().toISOString().slice(0, 19).replace("T", " ") + " UTC";
+    return uploadArchive(record, null, label, active);
+  }
+}
+async function uploadArchive(record, file, copyLabel, active) {
+  const current = file && (await check(file));
+  if (active !== session) throw Error("Reconnect Google Drive to sync.");
   const body = JSON.stringify(record);
   const meta = {
-    name: record.name + ".wavescan",
+    name:
+      record.name +
+      (copyLabel ? " (separate copy " + copyLabel + ")" : "") +
+      ".wavescan",
+    ...(copyLabel ? { appProperties: { waveCopy: copyLabel } } : {}),
     mimeType: "application/json",
   };
   if (!file) meta.parents = ["appDataFolder"];
@@ -139,6 +184,7 @@ export async function write(record, file) {
       headers: {
         "Content-Type": "application/json",
         "X-Upload-Content-Type": meta.mimeType,
+        ...(current?.etag ? { "If-Match": current.etag } : {}),
       },
       body: JSON.stringify(meta),
     },
@@ -146,10 +192,15 @@ export async function write(record, file) {
   const location = start.headers.get("Location");
   if (!location || new URL(location).origin !== "https://www.googleapis.com")
     throw Error("Drive did not return an upload address.");
+  const latest = file && (await check(file));
+  if (active !== session) throw Error("Reconnect Google Drive to sync.");
   const result = await (
     await request(location, {
       method: "PUT",
-      headers: { "Content-Type": meta.mimeType },
+      headers: {
+        "Content-Type": meta.mimeType,
+        ...(latest?.etag ? { "If-Match": latest.etag } : {}),
+      },
       body,
     })
   ).json();
@@ -213,6 +264,7 @@ export function enqueue(record, refresh, immediate = false) {
         const latest = state.next;
         const file = await write(latest, state.link.file);
         if (jobs.get(id) !== state) return;
+        if (file.id !== state.link.file.id) state.separate = true;
         state.link = { file, updated: latest.updated };
         remember(id, state.link);
         if (state.next === latest) state.next = null;

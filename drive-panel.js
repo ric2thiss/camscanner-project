@@ -19,13 +19,22 @@ export function createDrivePanel({
   }
   function refreshDrive() {
     const state = drive.job(getProject().id);
+    if (state.separate) {
+      state.separate = false;
+      notify(
+        "Another device edited this project. Autosave continues in a separate Drive copy.",
+      );
+    }
     const b = $("driveStatus");
     b.hidden = !state.link;
     b.textContent = driveText(state);
     b.classList.toggle("failed", !!state.error);
     const info = $("driveInfo");
     if (info && info.dataset.id === String(getProject().id)) {
-      info.textContent = state.error || driveText(state);
+      const copy = state.link?.file?.appProperties?.waveCopy;
+      info.textContent =
+        state.error ||
+        driveText(state) + (copy ? " · Separate copy " + copy : "");
     }
   }
   function syncNow() {

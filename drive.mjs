@@ -8,9 +8,15 @@ await withTestSite(
       const browser = await engine.launch();
       try {
         let record,
+          original,
+          revision = 0,
+          creating = false,
+          metadata,
           version = 0;
         const file = () => ({
-          id: "test-file",
+          id: original ? "separate-file" : "test-file",
+          headRevisionId: String(revision),
+          appProperties: metadata?.appProperties,
           version: String(version),
           name: "Sample.wavescan",
           modifiedTime: new Date().toISOString(),
@@ -32,15 +38,17 @@ await withTestSite(
               url = new URL(req.url());
             const headers = {
               "Access-Control-Allow-Origin": "*",
-              "Access-Control-Expose-Headers": "Location",
+              "Access-Control-Expose-Headers": "Location, ETag",
               "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH",
               "Access-Control-Allow-Headers":
-                "authorization,content-type,x-upload-content-length,x-upload-content-type",
+                "authorization,content-type,x-upload-content-length,x-upload-content-type,if-match",
             };
             if (req.method() === "OPTIONS")
               return r.fulfill({ headers, status: 204 });
             assert.equal(req.headers().authorization, "Bearer mock");
             if (url.searchParams.has("uploadType")) {
+              creating = req.method() === "POST";
+              metadata = req.postDataJSON();
               if (req.method() === "POST")
                 assert.deepEqual(req.postDataJSON().parents, ["appDataFolder"]);
               return r.fulfill({
@@ -51,15 +59,22 @@ await withTestSite(
               });
             }
             if (req.method() === "PUT") {
+              if (!creating)
+                assert.equal(req.headers()["if-match"], '"' + revision + '"');
+              if (creating && record) original = record;
               record = req.postDataJSON();
               version++;
+              revision++;
             }
             const json = url.searchParams.has("spaces")
               ? { files: [file()] }
               : url.searchParams.has("alt")
                 ? record
                 : file();
-            return r.fulfill({ headers, json });
+            return r.fulfill({
+              headers: { ...headers, ETag: '"' + revision + '"' },
+              json,
+            });
           });
           await p.goto(siteUrl);
           await p.waitForSelector("#splash", { state: "hidden" });
@@ -97,15 +112,33 @@ await withTestSite(
         await click("Connect Google Drive");
         await p.click(".drive-file");
         await synced();
+        version++;
         await click("Redo");
         await synced();
+        assert.equal(original, undefined);
         assert.equal(record.timeline[record.cursor].pages[0].turn, 1);
         version++;
+        revision++;
+        record.timeline[record.cursor].name = record.name = "Other device";
+        record.timeline[record.cursor].pages[0].filter = 4;
+        const remote = structuredClone(record);
         await click("Undo");
-        await p
-          .locator("#driveStatus")
-          .filter({ hasText: "Sync paused" })
-          .waitFor();
+        await synced();
+        assert.deepEqual(original, remote);
+        assert.ok(metadata.appProperties.waveCopy);
+        assert.equal(record.timeline[record.cursor].pages[0].filter, 2);
+        assert.equal(record.timeline[record.cursor].pages[0].turn, 0);
+        assert.equal(record.timeline[record.cursor + 1].pages[0].turn, 1);
+        await p.close();
+        p = await device();
+        await click("Google Drive");
+        await click("Connect Google Drive");
+        await p.click(".drive-file");
+        await synced();
+        await click("Redo");
+        await synced();
+        assert.deepEqual(original, remote);
+        assert.equal(creating, false);
         assert.equal(record.timeline[record.cursor].pages[0].turn, 1);
         console.log(
           engine.name(),

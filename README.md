@@ -2,7 +2,9 @@
 
 ## Google Drive autosave
 
-Choose Save → Google Drive autosave → Connect Google Drive → Enable Drive autosave for each project you want to back up. Wait for **Drive synced** before switching devices or clearing browser data. Open My scans → Google Drive on the other device and connect the same account. Select the backup to restore the project and up to 40 undo/redo steps, including original images and deleted pages. Edit on one device at a time. If a newer remote version is detected, sync pauses. Keep a local backup before reopening the remote copy.
+Choose Save → Google Drive autosave → Connect Google Drive → Enable Drive autosave for each project you want to back up. Wait for **Drive synced** before switching devices or clearing browser data. Open My scans → Google Drive on the other device and connect the same account. Select the backup to restore the project and up to 40 undo/redo steps, including original images and deleted pages.
+
+Use one device at a time. If WaveScan detects competing changes, it leaves the existing backup intact and continues autosaving your local history to a timestamped **separate copy**. Both appear in the Drive list. The Drive status panel identifies the active copy. Histories remain independent. If an older tab shows **Sync paused**, save locally, refresh to load the update, and reconnect Drive. A failed upload stays pending until sync succeeds.
 
 WaveScan uses Google's appDataFolder and only requests drive.appdata. Backups are private application data, hidden from the regular Drive file list. Removing the app's data in Google Drive can delete them. Stopping autosave leaves the backup intact. Authorization is held in memory. Reconnect after refresh or token expiry. Local autosave works independently of Drive.
 
