@@ -72,7 +72,10 @@ export default async function transfer(req, res) {
       await cache.expireTag(id);
       return reply(200);
     }
-    if (meta.ready) return reply(409);
+    if (meta.ready) {
+      if(op==="publish")return reply(200,{expires,remaining:expires-now,durable:false});
+      return reply(409);
+    }
     if (
       op === "write" &&
       part &&
