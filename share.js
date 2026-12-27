@@ -277,6 +277,8 @@ export function share(options) {
   popup("Share or receive");
   const duration = document.createElement("select");
   if (project.pages.length) {
+    if (options.selection)
+      note("Sharing only selected pages · " + options.selection);
     note(
       "Anyone with the link can save the visible pages. The encrypted copy expires automatically and may be removed earlier if the cache fills up.",
     );

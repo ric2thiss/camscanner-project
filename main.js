@@ -631,9 +631,11 @@ async function render() {
   tool("Move later", "arrow-right", () => move(1)).disabled =
     index === pages.length - 1;
   tool("Rotate", "rotate-cw", () => {
+    if (selectedPages.size)
+      return applyBatch((page) => ({ turn: (page.turn + 1) % 4 }));
     p.turn = (p.turn + 1) % 4;
     change();
-  });
+  }).dataset.batch = "Rotate";
   const cropBtn = tool("Crop", "crop", () => crop(p, c));
   const adjust = action(
     tools,
@@ -659,13 +661,31 @@ async function render() {
     change();
   });
   tool("Delete page", "trash-2", () => {
+    if (selectedPages.size) {
+      if (
+        !confirm(
+          "Delete selected pages (" +
+            selectionNumbers() +
+            ")? This cannot be undone.",
+        )
+      )
+        return;
+      const remaining = pages.filter((page) => !selectedPages.has(page));
+      const next =
+        pages.slice(index).find((page) => !selectedPages.has(page)) ??
+        remaining.at(-1);
+      selectedPages.clear();
+      project.pages = remaining;
+      index = Math.max(0, remaining.indexOf(next));
+      change();
+      return;
+    }
     if (confirm("Delete this page?")) {
-      selectedPages.delete(p);
       pages.splice(index, 1);
       index = Math.max(0, Math.min(index, pages.length - 1));
       change();
     }
-  });
+  }).dataset.batch = "Delete page";
   presets.forEach((s, i) =>
     action(
       filters,
@@ -1318,12 +1338,23 @@ $("file").onchange = async (e) => {
     notify("Choose a valid .wavescan project file");
   }
 };
+function targetPages() {
+  return project.pages.filter(
+    (page) => !selectedPages.size || selectedPages.has(page),
+  );
+}
+function selectionNumbers() {
+  return project.pages
+    .flatMap((page, i) => (selectedPages.has(page) ? [i + 1] : []))
+    .join(", ");
+}
 async function pdf(pages, quality) {
   const { PDFDocument } = await import("pdf-lib");
   const doc = await PDFDocument.create();
   for (const page of pages) {
     const c = await processPage(page);
     const img = await doc.embedJpg(c.toDataURL("image/jpeg", quality));
+    c.width = 0;
     const scale = 842 / Math.max(img.width, img.height),
       width = img.width * scale,
       height = img.height * scale;
@@ -1336,7 +1367,18 @@ $("exportBtn").onclick = () => {
     notify("Add a page before exporting");
     return;
   }
-  popup("Export pages");
+  const pages = targetPages(),
+    scoped = selectedPages.size > 0;
+  const names = pages.map(
+    (page) => "document-" + (project.pages.indexOf(page) + 1) + ".pdf",
+  );
+  popup(scoped ? "Export selected pages" : "Export pages");
+  if (scoped)
+    modal.append(
+      Object.assign(document.createElement("p"), {
+        textContent: "Selected pages · " + selectionNumbers(),
+      }),
+    );
   const quality = document.createElement("select");
   quality.setAttribute("aria-label", "Image quality");
   quality.add(new Option("High quality", "0.92"));
@@ -1347,22 +1389,47 @@ $("exportBtn").onclick = () => {
       modal,
       label,
       async () => {
-        const pages = project.pages,
-          q = Number(quality.value),
-          base = filename(),
+        const q = Number(quality.value),
+          base = filename() + (scoped ? "-selected" : ""),
           selected = index;
         const status = document.createElement("p");
         popup("Export");
         modal.append(status);
         status.textContent = "Preparing PDF…";
         let blob, name;
-        if (type === "zip") {
+        if (type === "zip" || type === "files") {
           const files = {};
           for (let i = 0; i < pages.length; i++) {
             if (!modal.open || !status.isConnected) return;
             status.textContent =
               "Preparing page " + (i + 1) + " of " + pages.length;
-            files["document-" + (i + 1) + ".pdf"] = await pdf([pages[i]], q);
+            files[names[i]] = await pdf([pages[i]], q);
+          }
+          if (!modal.open || !status.isConnected) return;
+          if (type === "files") {
+            const downloads = Object.entries(files).map(([name, data]) => [
+              new Blob([data], { type: "application/pdf" }),
+              name,
+            ]);
+            status.textContent =
+              "Download each PDF below. If your browser blocks multiple downloads, use the individual buttons.";
+            if (downloads.length > 1)
+              action(
+                modal,
+                "Download all PDFs",
+                () => {
+                  for (const [file, label] of downloads) download(file, label);
+                },
+                "primary",
+              );
+            for (const [file, label] of downloads)
+              action(
+                modal,
+                "Download " + label,
+                () => download(file, label),
+                "outline",
+              );
+            return;
           }
           blob = new Blob([zipSync(files)], { type: "application/zip" });
           name = base + ".zip";
@@ -1392,8 +1459,9 @@ $("exportBtn").onclick = () => {
       type === "all" ? "primary" : "outline",
     );
   }
-  option("All pages in one PDF", "all");
-  option("Page " + (index + 1) + " only · PDF", "one");
+  option(scoped ? "Selected pages in one PDF" : "All pages in one PDF", "all");
+  if (!scoped) option("Page " + (index + 1) + " only · PDF", "one");
+  option("Individual PDF files", "files");
   option("Separate PDFs · ZIP", "zip");
 };
 function updateScope() {
@@ -1403,6 +1471,14 @@ function updateScope() {
   bar.hidden = false;
   bar.replaceChildren();
   bar.append(n ? n + " selected" : "Page " + (index + 1));
+  for (const button of $("toolbar").querySelectorAll("[data-batch]")) {
+    button.title = n
+      ? button.dataset.batch === "Rotate"
+        ? "Rotate selected pages"
+        : "Delete selected pages"
+      : button.dataset.batch;
+    button.setAttribute("aria-label", button.title);
+  }
   if (project.pages.length > 1) {
     if (n < project.pages.length)
       action(bar, "Select all", () => {
@@ -1473,10 +1549,11 @@ async function comparePage() {
 }
 async function applyBatch(settings) {
   const owner = project;
-  const targets = owner.pages.filter(
-    (p) => !selectedPages.size || selectedPages.has(p),
-  );
-  const pending = targets.map((page) => ({ ...page, ...settings }));
+  const targets = targetPages();
+  const pending = targets.map((page) => ({
+    ...page,
+    ...(typeof settings === "function" ? settings(page) : settings),
+  }));
   popup("Updating pages");
   const status = document.createElement("p");
   modal.append(status);
@@ -1706,8 +1783,20 @@ if (location.hash === "#editor") load(project);
 else showHome();
 
 async function sharing(code) {
+  const subset = { name: project.name, pages: targetPages() };
+  const selection = selectionNumbers();
   const { share } = await import("./share.js");
-  share({ modal, popup, action, project, processPage, decode, load, code });
+  share({
+    modal,
+    popup,
+    action,
+    project: subset,
+    selection,
+    processPage,
+    decode,
+    load,
+    code,
+  });
 }
 $("share").onclick = () => sharing();
 function openLink() {
@@ -1721,6 +1810,8 @@ window.addEventListener("hashchange", openLink);
 openLink();
 
 const keys = {
+  "Rotate selected pages": "R",
+  "Delete selected pages": "Delete",
   Compare: "V",
   "Select all": "L",
   "Clear selection": "Q",
