@@ -233,6 +233,95 @@ small {
   padding: 18px;
   gap: 14px;
 }
+.history {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px;
+  border-bottom: 1px solid var(--edge);
+}
+.history button {
+  font-size: 13px;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+}
+.history button:disabled {
+  opacity: 0.4;
+}
+.page-grip,
+.drag-count {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--blue);
+  box-shadow: 0 1px 5px #0002;
+}
+.page-grip {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 32px;
+  height: 32px;
+  touch-action: none;
+  cursor: grab;
+}
+.drag-count {
+  position: fixed;
+  z-index: 100;
+  pointer-events: none;
+  background: var(--blue);
+  color: white;
+  padding: 7px 12px;
+  font-size: 13px;
+}
+.page-item.moving button {
+  opacity: 0.45;
+}
+.page-item:is(.insert-before, .insert-after)::after {
+  content: "";
+  position: absolute;
+  background: var(--blue);
+  border-radius: 3px;
+  inset: -8px 0 auto;
+  height: 4px;
+}
+.page-item.insert-after::after {
+  top: auto;
+  bottom: -8px;
+}
+#pages .page-item button {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: grab;
+}
+@media (max-width: 760px) {
+  .history {
+    flex-direction: column;
+    border: 0;
+    border-inline: 1px solid var(--edge);
+    padding: 3px;
+  }
+  .history button {
+    padding: 0;
+    width: 32px;
+  }
+  .history span {
+    display: none;
+  }
+  .page-item:is(.insert-before, .insert-after)::after {
+    inset: 0 auto 0 -5px;
+    width: 3px;
+    height: auto;
+  }
+  .page-item.insert-after::after {
+    left: auto;
+    right: -5px;
+  }
+}
 .page-item {
   position: relative;
   flex: none;
@@ -910,6 +999,8 @@ video {
   width: 92px;
 }
 #tip {
+  width: max-content;
+  margin: 0;
   position: fixed;
   z-index: 25;
   pointer-events: none;
@@ -985,7 +1076,7 @@ kbd {
     height: 40px;
     padding: 0;
   }
-  #toolbar button[title="Adjust corners"] {
+  #toolbar button[aria-label="Adjust corners"] {
     font-size: 0;
     gap: 0;
     padding: 0;

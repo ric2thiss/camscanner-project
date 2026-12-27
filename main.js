@@ -1,4 +1,6 @@
 import {
+  Redo2,
+  GripVertical,
   Keyboard,
   ZoomIn,
   ZoomOut,
@@ -31,6 +33,8 @@ import {
 } from "lucide";
 import { zipSync } from "fflate";
 const icons = {
+  Redo2,
+  GripVertical,
   Keyboard,
   ZoomIn,
   ZoomOut,
@@ -144,6 +148,38 @@ function fresh() {
   return { id: Date.now(), name: "Untitled scan", pages: [] };
 }
 const selectedPages = new Set();
+const past = [],
+  future = [];
+let checkpoint, savedCheckpoint;
+// Image strings and geometry are replaced on edit, so snapshots can share them.
+function snapshot() {
+  return {
+    name: project.name,
+    pages: project.pages.map((page) => ({ ...page })),
+    index,
+    selected: project.pages.map((page) => selectedPages.has(page)),
+  };
+}
+function resetHistory() {
+  past.length = future.length = 0;
+  savedCheckpoint = checkpoint = snapshot();
+}
+function restore(from, to) {
+  if (!from.length) return;
+  to.push(checkpoint);
+  checkpoint = from.pop();
+  project.name = checkpoint.name;
+  project.pages = checkpoint.pages.map((page) => ({ ...page }));
+  index = checkpoint.index;
+  selectedPages.clear();
+  project.pages.forEach((page, i) => {
+    if (checkpoint.selected[i]) selectedPages.add(page);
+  });
+  dirty = checkpoint !== savedCheckpoint;
+  render();
+}
+$("undo").onclick = () => restore(past, future);
+$("redo").onclick = () => restore(future, past);
 function load(p) {
   if (dirty && !confirm("Discard unsaved changes?")) return;
   $("home").hidden = true;
@@ -153,6 +189,7 @@ function load(p) {
   selectedPages.clear();
   index = 0;
   dirty = false;
+  resetHistory();
   modal.close();
   render();
 }
@@ -163,6 +200,10 @@ window.onbeforeunload = (e) => {
   }
 };
 function change() {
+  past.push(checkpoint);
+  if (past.length > 40) past.shift();
+  future.length = 0;
+  checkpoint = snapshot();
   dirty = true;
   render();
 }
@@ -553,7 +594,129 @@ async function camera(startBook = false) {
 }
 $("camera").onclick = () => camera();
 $("openBook").onclick = () => camera(true);
+function bindPageDrag(item, page) {
+  const list = item.parentElement,
+    button = item.firstElementChild;
+  const grip = document.createElement("span");
+  grip.className = "page-grip";
+  grip.innerHTML = icon("grip-vertical");
+  button.append(grip);
+  button.querySelector("img").draggable = false;
+  button.onpointerdown = (start) => {
+    if (
+      start.button !== 0 ||
+      !start.isPrimary ||
+      (start.pointerType !== "mouse" && !grip.contains(start.target))
+    )
+      return;
+    const pages = project.pages,
+      active = current();
+    const moving = selectedPages.has(page) ? targetPages() : [page];
+    const group = new Set(moving);
+    const items = [...list.children];
+    const horizontal = getComputedStyle(list).flexDirection === "row";
+    const badge = document.createElement("div");
+    badge.className = "drag-count";
+    badge.textContent =
+      moving.length === 1 ? "Move page" : "Move " + moving.length + " pages";
+    let x = start.clientX,
+      y = start.clientY,
+      slot,
+      frame,
+      dragging = false;
+    button.setPointerCapture(start.pointerId);
+    function position(final = false) {
+      const rect = list.getBoundingClientRect();
+      const pos = horizontal ? x : y,
+        low = horizontal ? rect.left : rect.top,
+        high = horizontal ? rect.right : rect.bottom;
+      const speed = pos < low + 30 ? -9 : pos > high - 30 ? 9 : 0;
+      if (!final) {
+        if (horizontal) list.scrollLeft += speed;
+        else list.scrollTop += speed;
+        badge.style.left =
+          Math.max(4, Math.min(innerWidth - badge.offsetWidth - 4, x + 12)) +
+          "px";
+        badge.style.top = Math.max(4, y - 42) + "px";
+      }
+      slot = items.findIndex((el) => {
+        const r = el.getBoundingClientRect();
+        return pos < (horizontal ? r.left + r.width / 2 : r.top + r.height / 2);
+      });
+      if (slot < 0) slot = items.length;
+      if (final) return;
+      items.forEach((el, i) => {
+        el.classList.toggle("insert-before", i === slot);
+        el.classList.toggle(
+          "insert-after",
+          i === items.length - 1 && slot === items.length,
+        );
+      });
+    }
+    function tick() {
+      if (!button.isConnected) return finish();
+      position();
+      frame = requestAnimationFrame(tick);
+    }
+    button.onpointermove = (e) => {
+      x = e.clientX;
+      y = e.clientY;
+      if (dragging || Math.hypot(x - start.clientX, y - start.clientY) < 6)
+        return;
+      dragging = true;
+      items.forEach((el, i) =>
+        el.classList.toggle("moving", group.has(pages[i])),
+      );
+      document.body.append(badge);
+      tick();
+    };
+    function finish(e) {
+      button.onpointermove =
+        button.onpointerup =
+        button.onlostpointercapture =
+          null;
+      if (!dragging) return;
+      cancelAnimationFrame(frame);
+      badge.remove();
+      items.forEach((el) =>
+        el.classList.remove("moving", "insert-before", "insert-after"),
+      );
+      if (e?.type !== "pointerup") return;
+      const blockClick = (ev) => ev.stopImmediatePropagation();
+      button.addEventListener("click", blockClick, true);
+      setTimeout(
+        () => button.removeEventListener("click", blockClick, true),
+        0,
+      );
+      const r = list.getBoundingClientRect();
+      x = e.clientX;
+      y = e.clientY;
+      if (
+        x < r.left - 24 ||
+        x > r.right + 24 ||
+        y < r.top - 24 ||
+        y > r.bottom + 24
+      )
+        return;
+      position(true);
+      const keep = (p) => !group.has(p);
+      const order = [
+        ...pages.slice(0, slot).filter(keep),
+        ...moving,
+        ...pages.slice(slot).filter(keep),
+      ];
+      if (order.every((p, i) => p === pages[i])) return;
+      project.pages = order;
+      index = order.indexOf(moving.includes(active) ? active : page);
+      change();
+    }
+    button.onpointerup = button.onlostpointercapture = finish;
+  };
+}
 async function render() {
+  $("undo").disabled = !past.length;
+  $("redo").disabled = !future.length;
+  checkpoint.index = index;
   clearZoom();
   const token = ++revision,
     list = $("pages"),
@@ -601,6 +764,7 @@ async function render() {
       updateScope();
     };
     item.append(check);
+    if (pages.length > 1) bindPageDrag(item, page);
     if (i === index)
       requestAnimationFrame(() => {
         if (b.isConnected) {
@@ -666,7 +830,7 @@ async function render() {
         !confirm(
           "Delete selected pages (" +
             selectionNumbers() +
-            ")? This cannot be undone.",
+            ")? You can undo this change.",
         )
       )
         return;
@@ -707,6 +871,7 @@ async function render() {
   cropBtn.disabled = false;
   adjust.disabled = false;
   thumbnail(p, c);
+  checkpoint.pages[index].thumb = p.thumb;
   list.children[index].querySelector("img").src = p.thumb;
 }
 function thumbnail(p, c) {
@@ -1165,7 +1330,10 @@ $("save").onclick = () => {
       const token = revision;
       project.updated = Date.now();
       await db("put", project);
-      if (revision === token) dirty = false;
+      if (revision === token) {
+        savedCheckpoint = checkpoint;
+        dirty = false;
+      }
       modal.close();
       notify("Saved in My scans");
     },
@@ -1200,6 +1368,7 @@ async function showHome() {
   dirty = false;
   project = fresh();
   selectedPages.clear();
+  resetHistory();
   revision++;
   $("studio").hidden = true;
   $("home").hidden = false;
@@ -1465,6 +1634,7 @@ $("exportBtn").onclick = () => {
   option("Separate PDFs · ZIP", "zip");
 };
 function updateScope() {
+  checkpoint.selected = project.pages.map((page) => selectedPages.has(page));
   if ($("zoom").hidden) return;
   const bar = $("scope"),
     n = selectedPages.size;
@@ -1810,6 +1980,8 @@ window.addEventListener("hashchange", openLink);
 openLink();
 
 const keys = {
+  Undo: "Ctrl+Z",
+  Redo: "Ctrl+Shift+Z",
   "Rotate selected pages": "R",
   "Delete selected pages": "Delete",
   Compare: "V",
@@ -1856,7 +2028,10 @@ $("rename").title = "Rename project";
 for (const button of document.querySelectorAll("button"))
   if (!button.title) button.title = button.textContent.trim();
 const labelOf = (b) =>
-  b.title || b.getAttribute("aria-label") || b.textContent.trim();
+  b.title ||
+  b.dataset.hint ||
+  b.getAttribute("aria-label") ||
+  b.textContent.trim();
 const tip = document.createElement("div");
 tip.id = "tip";
 tip.hidden = true;
@@ -1869,6 +2044,18 @@ document.addEventListener("pointerover", (e) => {
   if (!button || e.pointerType === "touch") return;
   const name = labelOf(button),
     key = keys[name];
+  if (button.title) {
+    button.dataset.hint = button.title;
+    button.removeAttribute("title");
+    button.addEventListener(
+      "pointerleave",
+      () => {
+        if (!button.title) button.title = button.dataset.hint;
+        delete button.dataset.hint;
+      },
+      { once: true },
+    );
+  }
   (button.closest("dialog") || document.body).append(tip);
   tip.textContent = name + (key ? "  ·  " + key : "");
   tip.hidden = false;
@@ -1915,6 +2102,16 @@ window.addEventListener("keydown", (e) => {
     document.querySelector(".spine-review[open]") ||
     document.querySelector("dialog[open]");
   if (dialog && e.key === "Escape") return;
+  if (
+    !dialog &&
+    $("home").hidden &&
+    (e.ctrlKey || e.metaKey) &&
+    ["z", "y"].includes(e.key.toLowerCase())
+  ) {
+    e.preventDefault();
+    $(e.shiftKey || e.key.toLowerCase() === "y" ? "redo" : "undo").click();
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() !== "s") return;
   if (
     !dialog &&
