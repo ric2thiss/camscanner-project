@@ -1,5 +1,13 @@
 # WaveScan
 
+## Google Drive autosave
+
+Choose Save → Google Drive autosave → Connect Google Drive → Enable Drive autosave for each project you want to back up. Wait for **Drive synced** before switching devices or clearing browser data. Open My scans → Google Drive on the other device and connect the same account. Select the backup to restore the project and up to 40 undo/redo steps, including original images and deleted pages. Edit on one device at a time. If a newer remote version is detected, sync pauses. Keep a local backup before reopening the remote copy.
+
+WaveScan uses Google's appDataFolder and only requests drive.appdata. Backups are private application data, hidden from the regular Drive file list. Removing the app's data in Google Drive can delete them. Stopping autosave leaves the backup intact. Authorization is held in memory. Reconnect after refresh or token expiry. Local autosave works independently of Drive.
+
+The production origin has a public OAuth web client configured. In Google Auth Platform testing mode only listed test users can connect. For a separate deployment, enable Drive API, authorize the exact JavaScript origin and set VITE_GOOGLE_CLIENT_ID before building. Never set a client secret in the browser. Run node drive.mjs to test with simulated Google endpoints.
+
 The library at / shows browser saves. Start a new project or import an editable .wavescan file. Press ? for keyboard shortcuts. Use + and - to zoom, drag the page to pan, and press 0 to fit. White paper balances local lighting and darkens text. Sharpen increases edge contrast.
 
 Share encrypts the visible pages and project name in your browser and temporarily stores the ciphertext in Vercel Runtime Cache. Choose 10 minutes, 30 minutes, 1 hour or 24 hours. The email option opens your email app with the link, code and expiry. Once the link appears the sender can close the app. Anyone with the code or link can open a copy until the displayed expiration time. The server checks expiry on each read and applies a matching cache lifetime to all parts. Temporary cache entries may be evicted early. Save important copies separately. A transfer can contain up to 96 MiB of serialized page data.

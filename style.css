@@ -171,6 +171,21 @@ button:disabled {
   margin-top: 3px;
   line-height: 16px;
 }
+#driveStatus {
+  color: var(--blue);
+  height: 20px;
+  padding: 0;
+  font-size: 12px;
+}
+.drive-file {
+  white-space: normal;
+  height: auto;
+  min-height: 48px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  justify-content: flex-start;
+}
+#driveStatus.failed,
 #saveStatus.failed {
   color: #dc4848;
   font-weight: 600;

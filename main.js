@@ -1,4 +1,5 @@
 import {
+  Cloud,
   Redo2,
   GripVertical,
   Keyboard,
@@ -33,7 +34,9 @@ import {
 } from "lucide";
 import { zipSync } from "fflate";
 import { archive, unpack, db } from "./autosave.js";
+import * as drive from "./drive.js";
 const icons = {
+  Cloud,
   Redo2,
   GripVertical,
   Keyboard,
@@ -161,6 +164,7 @@ function persist() {
   dirty = true;
   status("Saving…");
   const record = archive(owner, past, checkpoint, future);
+  drive.enqueue(record, refreshDrive);
   const task = db("put", record)
     .then(() => {
       if (owner === project && pendingSave === task) {
@@ -256,12 +260,19 @@ function load(p, saved) {
     });
   }
   status(saved ? "Saved locally" : "Autosave on");
+  refreshDrive();
   modal.close();
   render();
   if (!saved && p.pages.length) persist();
+  else if (
+    saved &&
+    drive.job(p.id).link &&
+    p.updated !== drive.job(p.id).link.updated
+  )
+    drive.enqueue(archive(p, past, checkpoint, future), refreshDrive);
 }
 window.onbeforeunload = (e) => {
-  if (dirty) {
+  if (dirty || drive.hasPendingUploads()) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -1383,6 +1394,14 @@ $("save").onclick = () => {
   popup("Save project");
   action(
     modal,
+    "Google Drive autosave",
+    () => drivePanel(true),
+    "outline",
+    "cloud",
+  );
+  paint();
+  action(
+    modal,
     "Save in this browser",
     async () => {
       if (!(await persist())) return;
@@ -1496,6 +1515,7 @@ async function showHome() {
           async () => {
             if (confirm("Delete " + p.name + " from this browser?")) {
               await db("delete", record.id);
+              drive.unlink(record.id);
               try {
                 localStorage.removeItem("wavescan-view-" + record.id);
               } catch {}
@@ -1533,114 +1553,298 @@ $("file").onchange = async (e) => {
   e.target.value = "";
   if (!f) return;
   try {
-    const record = JSON.parse(await f.text());
-    if (
-      record.timeline &&
-      (!Array.isArray(record.timeline) ||
-        !record.timeline.length ||
-        record.timeline.length > 41 ||
-        !Number.isInteger(record.cursor) ||
-        !Array.isArray(record.images))
-    )
-      throw Error();
-    const saved = unpack(record);
-    const p = saved.project;
-    const states = saved.current
-      ? [...saved.past, saved.current, ...saved.future]
-      : [p];
-    const dimensions = new Map();
-    async function measure(src) {
-      if (!dimensions.has(src)) {
-        const { width, height } = await decode(src);
-        dimensions.set(src, { width, height });
-      }
-      return dimensions.get(src);
-    }
-    for (const state of states) {
-      if (typeof state.name !== "string" || !Array.isArray(state.pages))
-        throw Error();
-      if (
-        saved.current &&
-        (!Number.isInteger(state.index) ||
-          state.index < 0 ||
-          state.index >= Math.max(1, state.pages.length) ||
-          !Array.isArray(state.selected) ||
-          state.selected.length !== state.pages.length ||
-          !state.selected.every((x) => typeof x === "boolean"))
-      )
-        throw Error();
-      for (const page of state.pages) {
-        if (
-          typeof page.src !== "string" ||
-          !/^data:image\/jpeg;base64,/.test(page.src) ||
-          ![0, 1, 2, 3].includes(page.turn) ||
-          !Number.isInteger(page.filter) ||
-          !presets[page.filter]
-        )
-          throw Error();
-        if (
-          !saved.current ||
-          typeof page.thumb !== "string" ||
-          !page.thumb.startsWith("data:image/jpeg;base64,")
-        )
-          delete page.thumb;
-        if (page.original !== undefined) {
-          if (
-            typeof page.original !== "string" ||
-            !page.original.startsWith("data:image/jpeg;base64,")
-          )
-            throw Error();
-          await measure(page.original);
-        }
-        const im = await measure(page.src),
-          r = page.rect;
-        if (
-          r &&
-          (!Array.isArray(r) ||
-            r.length !== 4 ||
-            !r.every((n) => Number.isInteger(n) && n >= 0) ||
-            !r[2] ||
-            !r[3] ||
-            r[0] + r[2] > im.width ||
-            r[1] + r[3] > im.height)
-        )
-          throw Error();
-      }
-      for (const page of state.pages) {
-        if (page.adjustments !== undefined) {
-          if (
-            !page.adjustments ||
-            typeof page.adjustments !== "object" ||
-            Array.isArray(page.adjustments)
-          )
-            throw Error();
-          for (const key of controls) {
-            const value = page.adjustments[key] ?? 0;
-            if (
-              !Number.isInteger(value) ||
-              value > 100 ||
-              value < (["Brightness", "Contrast"].includes(key) ? -100 : 0)
-            )
-              throw Error();
-          }
-        }
-        if (
-          !page.thumb &&
-          (page.rect || page.turn || page.filter || page.adjustments)
-        )
-          thumbnail(page, await processPage(page, 540));
-      }
-    }
-    if (saved.current)
-      p.pages = saved.current.pages.map((page) => ({ ...page }));
-    p.id = Date.now();
-    load(p, saved.current ? saved : undefined);
-    if (saved.current && project === p) persist();
+    await openRecord(JSON.parse(await f.text()));
   } catch {
     modal.close();
     notify("Choose a valid .wavescan project file");
   }
 };
+async function openRecord(record, file) {
+  if (
+    record.timeline &&
+    (!Array.isArray(record.timeline) ||
+      !record.timeline.length ||
+      record.timeline.length > 41 ||
+      !Number.isInteger(record.cursor) ||
+      !Array.isArray(record.images))
+  )
+    throw Error();
+  const saved = unpack(record);
+  const p = saved.project;
+  const states = saved.current
+    ? [...saved.past, saved.current, ...saved.future]
+    : [p];
+  const dimensions = new Map();
+  async function measure(src) {
+    if (!dimensions.has(src)) {
+      const { width, height } = await decode(src);
+      dimensions.set(src, { width, height });
+    }
+    return dimensions.get(src);
+  }
+  for (const state of states) {
+    if (typeof state.name !== "string" || !Array.isArray(state.pages))
+      throw Error();
+    if (
+      saved.current &&
+      (!Number.isInteger(state.index) ||
+        state.index < 0 ||
+        state.index >= Math.max(1, state.pages.length) ||
+        !Array.isArray(state.selected) ||
+        state.selected.length !== state.pages.length ||
+        !state.selected.every((x) => typeof x === "boolean"))
+    )
+      throw Error();
+    for (const page of state.pages) {
+      if (
+        typeof page.src !== "string" ||
+        !/^data:image\/jpeg;base64,/.test(page.src) ||
+        ![0, 1, 2, 3].includes(page.turn) ||
+        !Number.isInteger(page.filter) ||
+        !presets[page.filter]
+      )
+        throw Error();
+      if (
+        !saved.current ||
+        typeof page.thumb !== "string" ||
+        !page.thumb.startsWith("data:image/jpeg;base64,")
+      )
+        delete page.thumb;
+      if (page.original !== undefined) {
+        if (
+          typeof page.original !== "string" ||
+          !page.original.startsWith("data:image/jpeg;base64,")
+        )
+          throw Error();
+        await measure(page.original);
+      }
+      const im = await measure(page.src),
+        r = page.rect;
+      if (
+        r &&
+        (!Array.isArray(r) ||
+          r.length !== 4 ||
+          !r.every((n) => Number.isInteger(n) && n >= 0) ||
+          !r[2] ||
+          !r[3] ||
+          r[0] + r[2] > im.width ||
+          r[1] + r[3] > im.height)
+      )
+        throw Error();
+    }
+    for (const page of state.pages) {
+      if (page.adjustments !== undefined) {
+        if (
+          !page.adjustments ||
+          typeof page.adjustments !== "object" ||
+          Array.isArray(page.adjustments)
+        )
+          throw Error();
+        for (const key of controls) {
+          const value = page.adjustments[key] ?? 0;
+          if (
+            !Number.isInteger(value) ||
+            value > 100 ||
+            value < (["Brightness", "Contrast"].includes(key) ? -100 : 0)
+          )
+            throw Error();
+        }
+      }
+      if (
+        !page.thumb &&
+        (page.rect || page.turn || page.filter || page.adjustments)
+      )
+        thumbnail(page, await processPage(page, 540));
+    }
+  }
+  if (saved.current) p.pages = saved.current.pages.map((page) => ({ ...page }));
+  p.id = Date.now();
+  load(p, saved.current ? saved : undefined);
+  if (saved.current && project === p) {
+    await persist();
+    if (file) drive.attach(p.id, file, p.updated);
+    refreshDrive();
+  }
+}
+function driveText(state) {
+  if (!state.link) return "Off";
+  if (state.error) return "Sync paused";
+  if (!drive.connected()) return "Reconnect Drive";
+  return state.next || state.busy ? "Syncing…" : "Drive synced";
+}
+function refreshDrive() {
+  const state = drive.job(project.id);
+  const b = $("driveStatus");
+  b.hidden = !state.link;
+  b.textContent = driveText(state);
+  b.classList.toggle("failed", !!state.error);
+  const info = $("driveInfo");
+  if (info && info.dataset.id === String(project.id)) {
+    info.textContent = state.error || driveText(state);
+  }
+}
+function syncNow() {
+  const record = archive(project, past, checkpoint, future);
+  record.updated = project.updated;
+  drive.enqueue(record, refreshDrive, true);
+}
+window.addEventListener("online", () => {
+  if (drive.job(project.id).next && drive.connected()) syncNow();
+});
+$("driveStatus").onclick = () => drivePanel(true);
+$("driveLibrary").onclick = () => drivePanel(false);
+async function drivePanel(editing) {
+  popup("Google Drive");
+  const note = (text) => {
+    const p = document.createElement("p");
+    p.textContent = text;
+    modal.append(p);
+    return p;
+  };
+  const info = note("");
+  info.setAttribute("role", "status");
+  const active = () => modal.open && info.isConnected;
+  const state = drive.job(project.id);
+  if (editing) {
+    info.id = "driveInfo";
+    info.dataset.id = project.id;
+    note(
+      "Autosave includes original scans and up to 40 history steps, including deleted pages. Wait for “Drive synced” before switching devices.",
+    );
+    if (state.link)
+      action(
+        modal,
+        "Stop Drive autosave",
+        () => {
+          drive.unlink(project.id);
+          refreshDrive();
+          modal.close();
+          notify("Autosave stopped. Your Drive backup was kept.");
+        },
+        "outline",
+      );
+  } else {
+    note(
+      "Open a backup to continue editing. Sign in with the same Google account on each device. Backups are in WaveScan’s private Drive folder.",
+    );
+  }
+  if (!drive.configured) {
+    info.textContent =
+      "Google Drive is not configured for this site yet. Local autosave is available.";
+    action(
+      modal,
+      editing ? "Save options" : "Back to My scans",
+      () => (editing ? $("save").click() : modal.close()),
+      "primary",
+    );
+    return;
+  }
+  if (!drive.connected()) {
+    info.textContent = "Preparing Google sign-in…";
+    try {
+      await drive.prepare();
+    } catch (e) {
+      info.textContent = e.message;
+      return;
+    }
+    if (!active()) return;
+    info.textContent =
+      state.link && editing
+        ? "Reconnect to resume autosave."
+        : "Only WaveScan’s own Drive data is requested.";
+    const connect = action(
+      modal,
+      "Connect Google Drive",
+      async () => {
+        connect.disabled = true;
+        try {
+          await drive.connect();
+          if (!active()) return;
+          if (editing && state.link && state.next) syncNow();
+          refreshDrive();
+          drivePanel(editing);
+        } catch (e) {
+          info.textContent = e.message;
+          connect.disabled = false;
+        }
+      },
+      "primary",
+    );
+    return;
+  }
+  if (editing) {
+    refreshDrive();
+    if (state.link) {
+      action(modal, "Sync now", syncNow, "primary");
+    } else {
+      const enable = action(
+        modal,
+        "Enable Drive autosave",
+        async () => {
+          enable.disabled = true;
+          const owner = project;
+          const currentVersion = checkpoint;
+          info.textContent = "Creating backup…";
+          try {
+            if (!owner.updated) await persist();
+            if (!active() || project !== owner) return;
+            const file = await drive.write(
+              archive(owner, past, checkpoint, future),
+            );
+            drive.attach(owner.id, file, owner.updated);
+            if (project === owner && currentVersion !== checkpoint) syncNow();
+            refreshDrive();
+            if (active()) drivePanel(true);
+          } catch (e) {
+            info.textContent = e.message;
+            enable.disabled = false;
+          }
+        },
+        "primary",
+      );
+    }
+  } else {
+    info.textContent = "Loading backups…";
+    try {
+      const files = await drive.list();
+      if (!active()) return;
+      info.textContent = files.length
+        ? "Choose a project to open with Drive autosave on."
+        : "No backups yet. In a project, choose Save and then Google Drive autosave.";
+      for (const file of files) {
+        const label =
+          file.name.replace(/\.wavescan$/, "") +
+          " · " +
+          new Date(file.modifiedTime).toLocaleString();
+        const open = action(
+          modal,
+          label,
+          async () => {
+            open.disabled = true;
+            info.textContent = "Opening backup…";
+            try {
+              const record = await drive.read(file);
+              if (!active()) return;
+              if (!record.timeline) throw Error("Invalid WaveScan backup.");
+              await openRecord(record, file);
+            } catch (e) {
+              info.textContent = e.message;
+              open.disabled = false;
+            }
+          },
+          "outline drive-file",
+        );
+      }
+    } catch (e) {
+      info.textContent = e.message;
+    }
+  }
+  action(modal, "Disconnect this session", () => {
+    drive.disconnect();
+    refreshDrive();
+    modal.close();
+  });
+}
 function targetPages() {
   return project.pages.filter(
     (page) => !selectedPages.size || selectedPages.has(page),
