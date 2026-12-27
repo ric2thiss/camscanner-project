@@ -66,6 +66,9 @@ async function request(url, options = {}) {
         ? { signal: AbortSignal.timeout(120000) }
         : {}),
       ...options,
+      redirect: "error",
+      credentials: "omit",
+      cache: "no-store",
       headers: { ...options.headers, Authorization: "Bearer " + active.token },
     });
   } catch (cause) {

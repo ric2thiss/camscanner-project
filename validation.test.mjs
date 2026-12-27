@@ -56,3 +56,27 @@ test("invalid archives fail before decoding or loading external images", async (
     await assert.rejects(readProject(record), /Could not open this project/);
   }
 });
+
+import { validateScan, readPart } from "./scan-validation.js";
+test("scan validation rejects non-JPEG data and out-of-range frames", () => {
+  const jpeg = (hex) =>
+    "data:image/jpeg;base64," + Buffer.from(hex, "hex").toString("base64");
+  assert.throws(() => validateScan(jpeg("89504e47")));
+  assert.throws(() => validateScan(jpeg("ffd8ffc0001108ffffffff")));
+  assert.throws(() => validateScan(jpeg("ffd8ffda")));
+});
+test("transfer size and part count must agree", () => {
+  const part = { data: "YQ==", count: 1 };
+  assert.equal(readPart(part, 0, 1)[0], 97);
+  assert.throws(() => readPart({ ...part, count: 97 }, 0, 1));
+  assert.throws(() => readPart({ ...part, count: 3 }, 1, 2));
+  assert.throws(() => readPart({ ...part, count: 2 }, 0, 1));
+});
+test("cross-site transfer requests are refused", async () => {
+  const response = { setHeader() {}, end() {} };
+  await transfer(
+    { method: "POST", headers: { "sec-fetch-site": "cross-site" } },
+    response,
+  );
+  assert.equal(response.statusCode, 403);
+});

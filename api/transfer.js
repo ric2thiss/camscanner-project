@@ -49,6 +49,7 @@ export default async function transfer(req, res) {
     res.statusCode = status;
     res.end(JSON.stringify(data));
   }
+  if (req.headers["sec-fetch-site"] === "cross-site") return reply(403);
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     return reply(405);

@@ -5,3 +5,10 @@ node_modules/
 dist/
 desktop.png
 mobile.png
+
+.env.*
+!.env.example
+*.pem
+*.key
+*.wavescan
+.vercel/

@@ -1,3 +1,4 @@
+import { validateScan } from "./scan-validation.js";
 import { unpack } from "./autosave.js";
 import { controls } from "./filters.js";
 import { decode, processPage, thumbnail, presets } from "./imaging.js";
@@ -44,6 +45,7 @@ async function validateProject(record) {
   const dimensions = new Map();
   async function measure(src) {
     if (!dimensions.has(src)) {
+      validateScan(src);
       const { width, height } = await decode(src);
       dimensions.set(src, { width, height });
     }
@@ -77,6 +79,7 @@ async function validateProject(record) {
         !page.thumb.startsWith("data:image/jpeg;base64,")
       )
         delete page.thumb;
+      else if (!dimensions.has(page.thumb)) await measure(page.thumb);
       if (page.original !== undefined) {
         if (
           typeof page.original !== "string" ||
@@ -85,6 +88,25 @@ async function validateProject(record) {
           throw Error();
         await measure(page.original);
       }
+      if (
+        page.edgePoints != null &&
+        (!Array.isArray(page.edgePoints) ||
+          page.edgePoints.length !== 4 ||
+          page.edgePoints.some(
+            (edge) =>
+              !Array.isArray(edge) ||
+              edge.length > 256 ||
+              edge.some(
+                (pt) =>
+                  !Array.isArray(pt) ||
+                  pt.length !== 2 ||
+                  !pt.every(Number.isFinite),
+              ),
+          ))
+      )
+        throw Error();
+      if (page.spine != null && !["left", "right"].includes(page.spine))
+        throw Error();
       const im = await measure(page.src),
         r = page.rect;
       if (

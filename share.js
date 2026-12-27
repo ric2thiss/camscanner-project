@@ -1,3 +1,4 @@
+import { validateScan, readPart } from "./scan-validation.js";
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const encoder = new TextEncoder();
 async function credentials(code) {
@@ -37,6 +38,9 @@ export function share(options) {
   async function request(op, params, attempt = 0) {
     const response = await fetch("/api/transfer", {
       method: "POST",
+      redirect: "error",
+      credentials: "omit",
+      cache: "no-store",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ op, ...params }),
       signal,
@@ -164,7 +168,9 @@ export function share(options) {
     ].join("\r\n");
     email.href =
       "mailto:?subject=" +
-      encodeURIComponent("WaveScan · " + project.name) +
+      encodeURIComponent(
+        "WaveScan · " + project.name.replace(/[\r\n]/g, " ").slice(0, 200),
+      ) +
       "&body=" +
       encodeURIComponent(message);
     modal.append(email);
@@ -244,8 +250,8 @@ export function share(options) {
     let count = 1;
     for (let index = 0; index < count; index++) {
       const part = await request("read", { id, index });
+      chunks.push(readPart(part, index, count));
       count = part.count;
-      chunks.push(Uint8Array.from(atob(part.data), (x) => x.charCodeAt(0)));
       status.textContent =
         "Downloaded " + (index + 1) + " of " + count + " parts…";
     }
@@ -266,6 +272,8 @@ export function share(options) {
     for (const src of data.pages) {
       if (typeof src !== "string" || !src.startsWith("data:image/jpeg;base64,"))
         throw Error("Invalid page.");
+      if (signal.aborted) return;
+      validateScan(src);
       await decode(src);
       pages.push({ src, turn: 0, filter: 0 });
     }
