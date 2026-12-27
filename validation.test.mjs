@@ -80,3 +80,12 @@ test("cross-site transfer requests are refused", async () => {
   );
   assert.equal(response.statusCode, 403);
 });
+
+test("OAuth configuration has no deployment-origin fallback", async () => {
+  const source = await import("node:fs/promises").then((fs) =>
+    fs.readFile("drive.js", "utf8"),
+  );
+  assert.match(source, /import\.meta\.env\.VITE_GOOGLE_CLIENT_ID/);
+  assert.doesNotMatch(source, /camscanner-project\.vercel\.app/);
+  assert.doesNotMatch(source, /765996443497/);
+});

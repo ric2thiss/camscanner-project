@@ -6,7 +6,7 @@ Choose Save → Google Drive autosave → Connect Google Drive → Enable Drive 
 
 WaveScan uses Google's appDataFolder and only requests drive.appdata. Backups are private application data, hidden from the regular Drive file list. Removing the app's data in Google Drive can delete them. Stopping autosave leaves the backup intact. Authorization is held in memory. Reconnect after refresh or token expiry. Local autosave works independently of Drive.
 
-The production origin has a public OAuth web client configured. In Google Auth Platform testing mode only listed test users can connect. For a separate deployment, enable Drive API, authorize the exact JavaScript origin and set VITE_GOOGLE_CLIENT_ID before building. Never set a client secret in the browser. Run node drive.mjs to test with simulated Google endpoints.
+The production origin uses a public OAuth web client supplied through `VITE_GOOGLE_CLIENT_ID`. In Google Auth Platform testing mode only listed test users can connect. For a separate deployment, enable Drive API, authorize the exact JavaScript origin and set `VITE_GOOGLE_CLIENT_ID` before building. Never set a client secret in the browser. Run `node drive.mjs` to test with simulated Google endpoints.
 
 The library at / shows browser saves. Start a new project or import an editable .wavescan file. Press ? for keyboard shortcuts. Use + and - to zoom, drag the page to pan, and press 0 to fit. White paper balances local lighting and darkens text. Sharpen increases edge contrast.
 

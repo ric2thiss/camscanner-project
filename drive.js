@@ -2,12 +2,8 @@ const scope = "https://www.googleapis.com/auth/drive.appdata";
 const api = "https://www.googleapis.com/drive/v3/files";
 const upload = "https://www.googleapis.com/upload/drive/v3/files";
 const fields = "id,name,version,modifiedTime";
-// Public browser client, restricted in Google Cloud to the production origin.
-const clientId =
-  import.meta.env.VITE_GOOGLE_CLIENT_ID ||
-  (location.origin === "https://camscanner-project.vercel.app"
-    ? "765996443497-ru8gt72roj0uhumrk0sdkg199frdi4ru.apps.googleusercontent.com"
-    : "");
+// Public browser client supplied at build time. Never put a client secret here.
+const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 let script, session;
 export const configured = !!clientId;
 export function connected() {
