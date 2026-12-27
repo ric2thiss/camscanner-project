@@ -32,6 +32,7 @@ import {
   Check,
 } from "lucide";
 import { zipSync } from "fflate";
+import { archive, unpack, db } from "./autosave.js";
 const icons = {
   Redo2,
   GripVertical,
@@ -150,7 +151,53 @@ function fresh() {
 const selectedPages = new Set();
 const past = [],
   future = [];
-let checkpoint, savedCheckpoint;
+let checkpoint, pendingSave;
+function status(text, failed = false) {
+  $("saveStatus").textContent = text;
+  $("saveStatus").classList.toggle("failed", failed);
+}
+function persist() {
+  const owner = project;
+  dirty = true;
+  status("Saving…");
+  const record = archive(owner, past, checkpoint, future);
+  const task = db("put", record)
+    .then(() => {
+      if (owner === project && pendingSave === task) {
+        owner.updated = record.updated;
+        dirty = false;
+        status("Saved locally");
+      }
+      return true;
+    })
+    .catch(() => {
+      if (owner === project && pendingSave === task) {
+        status("Save failed", true);
+        notify(
+          "Browser storage unavailable or full. Download an editable project to keep your work.",
+        );
+      }
+      return false;
+    });
+  pendingSave = task;
+  return task;
+}
+function rememberView() {
+  checkpoint.index = index;
+  checkpoint.selected = project.pages.map((page) => selectedPages.has(page));
+  if (
+    !project.pages.length &&
+    !past.length &&
+    !future.length &&
+    !project.updated
+  )
+    return;
+  const view = { id: project.id, index, selected: checkpoint.selected };
+  try {
+    localStorage.setItem("wavescan-last", String(project.id));
+    localStorage.setItem("wavescan-view-" + project.id, JSON.stringify(view));
+  } catch {}
+}
 // Image strings and geometry are replaced on edit, so snapshots can share them.
 function snapshot() {
   return {
@@ -162,7 +209,7 @@ function snapshot() {
 }
 function resetHistory() {
   past.length = future.length = 0;
-  savedCheckpoint = checkpoint = snapshot();
+  checkpoint = snapshot();
 }
 function restore(from, to) {
   if (!from.length) return;
@@ -175,23 +222,43 @@ function restore(from, to) {
   project.pages.forEach((page, i) => {
     if (checkpoint.selected[i]) selectedPages.add(page);
   });
-  dirty = checkpoint !== savedCheckpoint;
   render();
+  persist();
 }
 $("undo").onclick = () => restore(past, future);
 $("redo").onclick = () => restore(future, past);
-function load(p) {
+function load(p, saved) {
   if (dirty && !confirm("Discard unsaved changes?")) return;
   $("home").hidden = true;
+  $("saved").replaceChildren();
+  $("search").oninput = null;
   $("studio").hidden = false;
-  history.replaceState(null, "", "#editor");
+  history.replaceState({ scanId: p.id }, "", "#editor");
   project = p;
   selectedPages.clear();
   index = 0;
   dirty = false;
   resetHistory();
+  if (saved?.current) {
+    past.push(...saved.past);
+    future.push(...saved.future);
+    checkpoint = saved.current;
+    let view = checkpoint;
+    try {
+      view = JSON.parse(localStorage.getItem("wavescan-view-" + p.id)) || view;
+    } catch {}
+    index =
+      Number.isInteger(view.index) && p.pages[view.index]
+        ? view.index
+        : checkpoint.index;
+    p.pages.forEach((page, i) => {
+      if (view.selected?.[i]) selectedPages.add(page);
+    });
+  }
+  status(saved ? "Saved locally" : "Autosave on");
   modal.close();
   render();
+  if (!saved && p.pages.length) persist();
 }
 window.onbeforeunload = (e) => {
   if (dirty) {
@@ -204,8 +271,8 @@ function change() {
   if (past.length > 40) past.shift();
   future.length = 0;
   checkpoint = snapshot();
-  dirty = true;
   render();
+  persist();
 }
 $("rename").onclick = () => {
   popup("Rename scan");
@@ -369,6 +436,12 @@ $("plus").onclick = () => {
     "outline",
     "files",
   );
+  for (const button of modal.querySelectorAll(":scope > button")) {
+    const label = button.getAttribute("aria-label");
+    button.removeAttribute("title");
+    button.classList.add("add-choice");
+    if (keys[label]) button.dataset.shortcut = keys[label];
+  }
   paint();
 };
 async function camera(startBook = false) {
@@ -716,7 +789,7 @@ function bindPageDrag(item, page) {
 async function render() {
   $("undo").disabled = !past.length;
   $("redo").disabled = !future.length;
-  checkpoint.index = index;
+  rememberView();
   clearZoom();
   const token = ++revision,
     list = $("pages"),
@@ -761,6 +834,7 @@ async function render() {
       if (check.checked) selectedPages.add(page);
       else selectedPages.delete(page);
       check.blur();
+      rememberView();
       updateScope();
     };
     item.append(check);
@@ -1293,22 +1367,6 @@ function crop(p, c) {
   };
   c.onpointerup = c.onpointercancel = () => (start = null);
 }
-function db(method, arg) {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open("wavescan", 1);
-    req.onupgradeneeded = () =>
-      req.result.createObjectStore("projects", { keyPath: "id" });
-    req.onerror = () => reject(req.error);
-    req.onsuccess = () => {
-      const tx = req.result.transaction("projects", "readwrite"),
-        s = tx.objectStore("projects");
-      const op = method === "getAll" ? s.getAll() : s[method](arg);
-      tx.oncomplete = () => resolve(op.result);
-      tx.onabort = () => reject(tx.error);
-      req.result.close();
-    };
-  });
-}
 function download(blob, name) {
   const a = document.createElement("a");
   a.download = name;
@@ -1327,24 +1385,27 @@ $("save").onclick = () => {
     modal,
     "Save in this browser",
     async () => {
-      const token = revision;
-      project.updated = Date.now();
-      await db("put", project);
-      if (revision === token) {
-        savedCheckpoint = checkpoint;
-        dirty = false;
-      }
+      if (!(await persist())) return;
       modal.close();
       notify("Saved in My scans");
     },
     "primary",
   );
+  const include = document.createElement("input");
+  include.type = "checkbox";
+  const option = document.createElement("label");
+  option.className = "backup-history";
+  option.append(include, "Include edit history and deleted pages in download");
+  modal.append(option);
   action(
     modal,
     "Download editable project",
     () => {
+      const backup = include.checked
+        ? archive(project, past, checkpoint, future)
+        : project;
       download(
-        new Blob([JSON.stringify(project)], {
+        new Blob([JSON.stringify(backup)], {
           type: "application/octet-stream",
         }),
         filename() + ".wavescan",
@@ -1355,7 +1416,7 @@ $("save").onclick = () => {
   );
   const note = document.createElement("p");
   note.textContent =
-    "Clearing site data removes browser saves. Download a project for backup or to continue on another device.";
+    "My scans keeps up to 40 undo and redo steps in this browser. Download a backup before clearing site data.";
   modal.append(note);
 };
 $("library").onclick = showHome;
@@ -1364,6 +1425,7 @@ $("importProject").onclick = () => $("file").click();
 $("receive").onclick = () => sharing();
 $("homeArt").append(document.querySelector(".art").cloneNode(true));
 async function showHome() {
+  if (dirty) await pendingSave;
   if (dirty && !confirm("Return home and discard unsaved changes?")) return;
   dirty = false;
   project = fresh();
@@ -1381,19 +1443,35 @@ async function showHome() {
     const saved = (await db("getAll")).sort(
       (a, b) => (b.updated || b.id) - (a.updated || a.id),
     );
+    if ($("home").hidden) return;
+    try {
+      const last = localStorage.getItem("wavescan-last");
+      const position = saved.findIndex((p) => String(p.id) === last);
+      if (position > 0) saved.unshift(...saved.splice(position, 1));
+    } catch {}
     function display() {
       list.replaceChildren();
-      for (const p of saved.filter((p) =>
+      for (const record of saved.filter((p) =>
         p.name.toLowerCase().includes($("search").value.trim().toLowerCase()),
       )) {
+        const p = record.timeline ? record.timeline[record.cursor] : record;
         const row = document.createElement("div");
         row.className = "saved-item";
-        const open = action(row, p.name, () => load(p), "saved-open");
+        const open = action(
+          row,
+          p.name,
+          () => {
+            const savedScan = unpack(record);
+            load(savedScan.project, savedScan);
+          },
+          "saved-open",
+        );
         open.replaceChildren();
         if (p.pages.length) {
           const img = document.createElement("img");
           img.alt = "";
-          img.src = p.pages[0].thumb || p.pages[0].src;
+          const cover = p.pages[0].thumb ?? p.pages[0].src;
+          img.src = record.timeline ? record.images[cover] : cover;
           open.append(img);
         } else open.innerHTML = icon("files");
         const title = document.createElement("span");
@@ -1403,7 +1481,13 @@ async function showHome() {
           p.pages.length +
           (p.pages.length === 1 ? " page" : " pages") +
           " · " +
-          new Date(p.updated || p.id).toLocaleDateString();
+          new Date(record.updated || record.id).toLocaleString(undefined, {
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+          });
+        if (record === saved[0]) details.prepend("Resume · ");
         title.append(details);
         open.append(title);
         action(
@@ -1411,8 +1495,11 @@ async function showHome() {
           "Delete saved scan",
           async () => {
             if (confirm("Delete " + p.name + " from this browser?")) {
-              await db("delete", p.id);
-              saved.splice(saved.indexOf(p), 1);
+              await db("delete", record.id);
+              try {
+                localStorage.removeItem("wavescan-view-" + record.id);
+              } catch {}
+              saved.splice(saved.indexOf(record), 1);
               display();
             }
           },
@@ -1428,7 +1515,7 @@ async function showHome() {
           icon("folder-open") +
           (saved.length
             ? "<h3>No matching projects</h3><p>Try another project name.</p>"
-            : "<h3>No saved projects yet</h3><p>Choose Save in this browser while editing to find your scans here.</p>");
+            : "<h3>No saved projects yet</h3><p>Your scans will appear here automatically as you edit.</p>");
         list.append(empty);
       }
       paint();
@@ -1446,62 +1533,109 @@ $("file").onchange = async (e) => {
   e.target.value = "";
   if (!f) return;
   try {
-    const p = JSON.parse(await f.text());
-    if (typeof p.name !== "string" || !Array.isArray(p.pages)) throw Error();
-    for (const page of p.pages) {
-      if (
-        !/^data:image\/jpeg;base64,/.test(page.src) ||
-        ![0, 1, 2, 3].includes(page.turn) ||
-        !Number.isInteger(page.filter) ||
-        !presets[page.filter]
-      )
-        throw Error();
-      delete page.thumb;
-      if (page.original !== undefined) {
-        if (
-          typeof page.original !== "string" ||
-          !page.original.startsWith("data:image/jpeg;base64,")
-        )
-          throw Error();
-        await decode(page.original);
+    const record = JSON.parse(await f.text());
+    if (
+      record.timeline &&
+      (!Array.isArray(record.timeline) ||
+        !record.timeline.length ||
+        record.timeline.length > 41 ||
+        !Number.isInteger(record.cursor) ||
+        !Array.isArray(record.images))
+    )
+      throw Error();
+    const saved = unpack(record);
+    const p = saved.project;
+    const states = saved.current
+      ? [...saved.past, saved.current, ...saved.future]
+      : [p];
+    const dimensions = new Map();
+    async function measure(src) {
+      if (!dimensions.has(src)) {
+        const { width, height } = await decode(src);
+        dimensions.set(src, { width, height });
       }
-      const im = await decode(page.src),
-        r = page.rect;
+      return dimensions.get(src);
+    }
+    for (const state of states) {
+      if (typeof state.name !== "string" || !Array.isArray(state.pages))
+        throw Error();
       if (
-        r &&
-        (!Array.isArray(r) ||
-          r.length !== 4 ||
-          !r.every((n) => Number.isInteger(n) && n >= 0) ||
-          !r[2] ||
-          !r[3] ||
-          r[0] + r[2] > im.width ||
-          r[1] + r[3] > im.height)
+        saved.current &&
+        (!Number.isInteger(state.index) ||
+          state.index < 0 ||
+          state.index >= Math.max(1, state.pages.length) ||
+          !Array.isArray(state.selected) ||
+          state.selected.length !== state.pages.length ||
+          !state.selected.every((x) => typeof x === "boolean"))
       )
         throw Error();
-    }
-    for (const page of p.pages) {
-      if (page.adjustments !== undefined) {
+      for (const page of state.pages) {
         if (
-          !page.adjustments ||
-          typeof page.adjustments !== "object" ||
-          Array.isArray(page.adjustments)
+          typeof page.src !== "string" ||
+          !/^data:image\/jpeg;base64,/.test(page.src) ||
+          ![0, 1, 2, 3].includes(page.turn) ||
+          !Number.isInteger(page.filter) ||
+          !presets[page.filter]
         )
           throw Error();
-        for (const key of controls) {
-          const value = page.adjustments[key] ?? 0;
+        if (
+          !saved.current ||
+          typeof page.thumb !== "string" ||
+          !page.thumb.startsWith("data:image/jpeg;base64,")
+        )
+          delete page.thumb;
+        if (page.original !== undefined) {
           if (
-            !Number.isInteger(value) ||
-            value > 100 ||
-            value < (["Brightness", "Contrast"].includes(key) ? -100 : 0)
+            typeof page.original !== "string" ||
+            !page.original.startsWith("data:image/jpeg;base64,")
           )
             throw Error();
+          await measure(page.original);
         }
+        const im = await measure(page.src),
+          r = page.rect;
+        if (
+          r &&
+          (!Array.isArray(r) ||
+            r.length !== 4 ||
+            !r.every((n) => Number.isInteger(n) && n >= 0) ||
+            !r[2] ||
+            !r[3] ||
+            r[0] + r[2] > im.width ||
+            r[1] + r[3] > im.height)
+        )
+          throw Error();
       }
-      if (page.rect || page.turn || page.filter || page.adjustments)
-        thumbnail(page, await processPage(page));
+      for (const page of state.pages) {
+        if (page.adjustments !== undefined) {
+          if (
+            !page.adjustments ||
+            typeof page.adjustments !== "object" ||
+            Array.isArray(page.adjustments)
+          )
+            throw Error();
+          for (const key of controls) {
+            const value = page.adjustments[key] ?? 0;
+            if (
+              !Number.isInteger(value) ||
+              value > 100 ||
+              value < (["Brightness", "Contrast"].includes(key) ? -100 : 0)
+            )
+              throw Error();
+          }
+        }
+        if (
+          !page.thumb &&
+          (page.rect || page.turn || page.filter || page.adjustments)
+        )
+          thumbnail(page, await processPage(page, 540));
+      }
     }
+    if (saved.current)
+      p.pages = saved.current.pages.map((page) => ({ ...page }));
     p.id = Date.now();
-    load(p);
+    load(p, saved.current ? saved : undefined);
+    if (saved.current && project === p) persist();
   } catch {
     modal.close();
     notify("Choose a valid .wavescan project file");
@@ -1949,7 +2083,22 @@ try {
   if (localStorage.theme) theme(localStorage.theme);
 } catch {}
 project = fresh();
-if (location.hash === "#editor") load(project);
+async function resume(id) {
+  const token = revision;
+  try {
+    const record = await db("get", id);
+    if (revision !== token) return;
+    if (!record) return showHome();
+    const saved = unpack(record);
+    load(saved.project, saved);
+  } catch {
+    showHome();
+    notify("Could not restore this project. Check browser storage.");
+  }
+}
+if (location.hash === "#editor" && history.state?.scanId)
+  resume(history.state.scanId);
+else if (location.hash === "#editor") load(project);
 else showHome();
 
 async function sharing(code) {
@@ -2005,6 +2154,7 @@ const keys = {
   "Scan next page": "C",
   "Scan open book": "B",
   "Import images": "I",
+  "Import open book": "P",
   "Move earlier": "[",
   "Move later": "]",
   Rotate: "R",
@@ -2042,6 +2192,7 @@ function hideTip() {
 document.addEventListener("pointerover", (e) => {
   const button = e.target.closest("button");
   if (!button || e.pointerType === "touch") return;
+  if (button.classList.contains("add-choice")) return hideTip();
   const name = labelOf(button),
     key = keys[name];
   if (button.title) {

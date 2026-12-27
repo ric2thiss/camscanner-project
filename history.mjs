@@ -30,8 +30,8 @@ for (const engine of [chromium, webkit]) {
       .locator("#modal button")
       .filter({ hasText: "Scan open book" });
     await book.hover();
-    await p.waitForSelector("#tip");
-    assert((await p.locator("#tip").boundingBox()).width < 250);
+    assert(!(await p.locator("#tip").isVisible()));
+    assert.equal(await book.getAttribute("data-shortcut"), "B");
     assert.equal(await book.getAttribute("title"), null);
     await click("Close");
     await click("Page 1");
