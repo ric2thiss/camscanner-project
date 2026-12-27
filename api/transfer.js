@@ -1,6 +1,47 @@
 import { getCache } from "@vercel/functions";
 import { createHash } from "node:crypto";
 
+const MAX_REQUEST_BYTES = 1450000;
+const OPERATIONS = new Set(["create", "read", "write", "publish", "revoke"]);
+async function parseRequest(req) {
+  let body = req.body;
+  if (body === undefined) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      const bytes = Buffer.from(chunk);
+      size += bytes.length;
+      if (size > MAX_REQUEST_BYTES) return { error: 413 };
+      chunks.push(bytes);
+    }
+    body = Buffer.concat(chunks);
+  }
+  if (Buffer.isBuffer(body) || typeof body === "string") {
+    if (Buffer.byteLength(body) > MAX_REQUEST_BYTES) return { error: 413 };
+    try {
+      body = JSON.parse(body.toString());
+    } catch {
+      return { error: 400 };
+    }
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body))
+    return { error: 400 };
+  if (Buffer.byteLength(JSON.stringify(body)) > MAX_REQUEST_BYTES)
+    return { error: 413 };
+  if (
+    !OPERATIONS.has(body.op) ||
+    typeof body.id !== "string" ||
+    !/^wavescan-[a-f0-9]{64}$/.test(body.id)
+  )
+    return { error: 400 };
+  if (
+    (body.op === "write" || body.op === "read") &&
+    (!Number.isInteger(body.index) || body.index < 0 || body.index >= 96)
+  )
+    return { error: 400 };
+  return { body };
+}
+
 export default async function transfer(req, res) {
   res.setHeader("Cache-Control", "private, no-store");
   res.setHeader("Content-Type", "application/json");
@@ -8,23 +49,21 @@ export default async function transfer(req, res) {
     res.statusCode = status;
     res.end(JSON.stringify(data));
   }
-  if (
-    req.method !== "POST" ||
-    !req.headers["content-type"]?.startsWith("application/json")
-  )
+  if (req.method !== "POST") {
+    res.setHeader("Allow", "POST");
     return reply(405);
+  }
+  if (
+    String(req.headers["content-type"]).split(";")[0].trim().toLowerCase() !==
+    "application/json"
+  )
+    return reply(415);
+  if (Number(req.headers["content-length"]) > MAX_REQUEST_BYTES)
+    return reply(413);
   try {
-    let body = req.body;
-    if (!body) {
-      let raw = "";
-      for await (const chunk of req) {
-        raw += chunk;
-        if (raw.length > 1450000) return reply(413);
-      }
-      body = JSON.parse(raw);
-    }
+    const { body, error } = await parseRequest(req);
+    if (error) return reply(error);
     const { id, op, index, count, data, owner } = body;
-    if (!/^wavescan-[a-f0-9]{64}$/.test(id)) return reply(400);
     const cache = getCache({ namespace: "wavescan-upload-v1" });
     const meta = await cache.get(id);
     const now = Date.now();
@@ -59,7 +98,7 @@ export default async function transfer(req, res) {
     const { expires } = meta;
     const ttl = Math.ceil((expires - now) / 1000);
     const part = Number.isInteger(index) && index >= 0 && index < meta.count;
-    const key = id + "-" + index;
+    const key = part ? id + "-" + index : null;
     if (op === "read") {
       if (!meta.ready || !part) return reply(404);
       const chunk = await cache.get(key);
@@ -73,7 +112,12 @@ export default async function transfer(req, res) {
       return reply(200);
     }
     if (meta.ready) {
-      if(op==="publish")return reply(200,{expires,remaining:expires-now,durable:false});
+      if (op === "publish")
+        return reply(200, {
+          expires,
+          remaining: expires - now,
+          durable: false,
+        });
       return reply(409);
     }
     if (
@@ -81,7 +125,8 @@ export default async function transfer(req, res) {
       part &&
       typeof data === "string" &&
       data.length <= 1400000 &&
-      /^[a-zA-Z0-9+/]+=*$/.test(data)
+      data.length % 4 === 0 &&
+      /^[a-zA-Z0-9+/]+={0,2}$/.test(data)
     ) {
       await cache.set(key, data, { ttl, tags: [id] });
       if ((await cache.get(key)) !== data) return reply(503);
@@ -105,6 +150,19 @@ export default async function transfer(req, res) {
       await Promise.all(
         Array.from({ length: Math.min(meta.count, 4) }, publishParts),
       );
+      const current = await cache.get(id);
+      if (
+        !current ||
+        current.digest !== digest ||
+        current.expires <= Date.now()
+      )
+        return reply(404);
+      if (current.ready)
+        return reply(200, {
+          expires: current.expires,
+          remaining: current.expires - Date.now(),
+          durable: false,
+        });
       await cache.set(
         id,
         { ...meta, expires: deadline, ready: true },

@@ -59,10 +59,21 @@ export function connect() {
 async function request(url, options = {}) {
   if (!connected()) throw Error("Reconnect Google Drive to sync.");
   const active = session;
-  const response = await fetch(url, {
-    ...options,
-    headers: { ...options.headers, Authorization: "Bearer " + active.token },
-  });
+  let response;
+  try {
+    response = await fetch(url, {
+      ...(typeof AbortSignal.timeout === "function"
+        ? { signal: AbortSignal.timeout(120000) }
+        : {}),
+      ...options,
+      headers: { ...options.headers, Authorization: "Bearer " + active.token },
+    });
+  } catch (cause) {
+    throw Error(
+      "Drive did not respond. Check your connection and retry sync.",
+      { cause },
+    );
+  }
   if (session !== active) throw Error("Drive disconnected.");
   if (response.status === 401) {
     disconnect();
@@ -208,7 +219,8 @@ export function enqueue(record, refresh, immediate = false) {
         if (state.next === latest) state.next = null;
       }
     } catch (e) {
-      state.error = e.message;
+      if (jobs.get(id) === state)
+        state.error = e?.message || "Sync failed. Retry from Google Drive.";
     } finally {
       state.busy = false;
       refresh();

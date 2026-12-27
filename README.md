@@ -19,3 +19,14 @@ Use + to add pages. Drag a rectangle on the preview after choosing Crop. Reset r
 Image imports are normalized to JPEG with a maximum long edge of 2600 pixels. PDFs contain images. Large batches depend on device memory. Compact quality reduces image sizes before PDF creation.
 
 To test, install Chromium and WebKit with npx playwright install chromium webkit, leave the dev server running on port 5173 and run npm test in another terminal. The tests use a simulated camera in Chromium and image imports in WebKit.
+
+## Development and verification
+
+Use Node 22.18 or later in the Node 22 series. Run `npm ci` and `npm run check` for lint, import and transfer tests, expiry checks and the production build. Install the browser engines with `npx playwright install chromium webkit`. Run `npm run dev` on localhost port 5173 in a separate terminal before running `npm test`, `node failures.mjs`, `node recovery.mjs` and `node share.mjs`. Keep SCAN_URL unset for local tests. The local transfer endpoint uses an in-memory cache. Production cache eviction can make a share unavailable before its expiration.
+
+## Code map
+
+- `main.js` coordinates project state, selection, history and rendering. Camera lifecycle, geometry editing and drag interactions live in `camera.js`, `page-editor.js` and `page-order.js`.
+- `scanner.js` and `spread.js` handle detection and page geometry. `imaging.js` and `filters.js` render pages for preview and export.
+- `autosave.js` stores history snapshots. `project-import.js` checks imported archives before replacing the active project. Keep legacy single-state files compatible when changing the archive format.
+- `drive-panel.js` manages the Drive interface. `drive.js` manages authorization and queued transfers. `export.js` handles downloads. `share.js` and `api/transfer.js` handle temporary sharing.
