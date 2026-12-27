@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy policy · WaveScan</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --paper: #fff;
+        --bg: #f2f6ff;
+        --ink: #152344;
+        --blue: #214bd8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --paper: #17243c;
+          --bg: #10192b;
+          --ink: #edf3ff;
+          --blue: #a9c3ff;
+        }
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          16px/1.65 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 68ch;
+        margin: clamp(12px, 4vw, 48px) auto;
+        padding: clamp(20px, 5vw, 52px);
+        background: var(--paper);
+        border-radius: 22px;
+      }
+      a {
+        color: var(--blue);
+        text-underline-offset: 3px;
+        overflow-wrap: anywhere;
+      }
+      h1,
+      h2 {
+        line-height: 1.22;
+        letter-spacing: -0.03em;
+      }
+      h1 {
+        margin-bottom: 6px;
+      }
+      h2 {
+        font-size: 1.28rem;
+        margin-top: 1.7em;
+      }
+      nav a {
+        font-weight: 700;
+        text-decoration: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <nav><a href="/">← WaveScan</a></nav>
+      <h1>Privacy policy</h1>
+      <small>Effective December 27, 2026</small>
+      <p>
+        WaveScan processes camera captures and imported files in your browser.
+        You can scan, edit and export without signing in. Your scans stay on
+        your device unless you choose Google Drive backup or sharing.
+      </p>
+      <h2>Local projects</h2>
+      <p>
+        WaveScan uses browser storage for projects, thumbnails, edit history,
+        your current page and selection, preferences and Drive backup
+        identifiers. Projects can include original images, content outside a
+        crop and deleted pages in up to 40 undo and redo steps. Anyone with
+        access to the same browser profile may be able to open them.
+      </p>
+      <p>
+        Delete a project in My scans or clear site data to remove browser
+        copies. Browser storage may also be cleared by your device. Downloads
+        and copies on other devices must be removed separately.
+      </p>
+      <h2>Google Drive backup</h2>
+      <p>
+        When you choose Google Drive, WaveScan loads Google’s sign-in service.
+        If you authorize access, WaveScan uses the
+        <code>drive.appdata</code> permission to list, read, create and update
+        its own backups in your private application data folder. It cannot
+        browse your other Drive files. The access token is held in browser
+        memory for the session.
+      </p>
+      <p>
+        When you enable Drive autosave or open a Drive backup, your browser
+        transfers the editable project directly to and from Google over HTTPS.
+        This includes the project name, original scans, previews, edits,
+        selection and history, including recoverable deleted pages. WaveScan
+        uses file identifiers, modification times and versions to display
+        backups and check for conflicting edits.
+      </p>
+      <p>
+        Use Stop Drive autosave to stop updates or Disconnect this session to
+        end the current connection. You can revoke access in
+        <a href="https://myaccount.google.com/connections"
+          >Google Account connections</a
+        >. Drive copies survive clearing browser data and stopping autosave. To
+        remove them, open Google Drive settings, choose Manage apps, find
+        WaveScan and delete its hidden app data. This can remove all WaveScan
+        backups in that account.
+      </p>
+      <h2>Sharing and service providers</h2>
+      <p>
+        If you create a share link, your browser encrypts the project name and
+        the rendered pages you choose, then uploads the encrypted copy to a
+        temporary cache on Vercel. Anyone with the code or link can open and
+        save a copy. Email sharing opens your email app with the link and code.
+        Access expires after your chosen interval of 10 minutes to 24 hours and
+        may end earlier if the cache is cleared. Copies saved by recipients can
+        remain after expiry.
+      </p>
+      <p>
+        Vercel hosts WaveScan and may process technical request information such
+        as IP addresses and browser details. Google processes sign-in and Drive
+        requests under its
+        <a href="https://policies.google.com/privacy">privacy policy</a>.
+        WaveScan does not sell Google user data, use it for advertising or use
+        it to train AI models. WaveScan’s use and transfer of Google API data
+        follows the
+        <a
+          href="https://developers.google.com/terms/api-services-user-data-policy"
+          >Google API Services User Data Policy</a
+        >, including Limited Use requirements.
+      </p>
+      <h2>Contact</h2>
+      <p>
+        For privacy questions or help removing your data, email
+        <a href="mailto:ric2thiss@gmail.com">ric2thiss@gmail.com</a>. Please
+        leave out private documents and share codes.
+      </p>
+    </main>
+  </body>
+</html>

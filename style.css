@@ -554,6 +554,16 @@ footer {
 footer {
   padding: 21px 0;
   gap: 6px;
+  text-align: center;
+  flex-wrap: wrap;
+}
+footer a {
+  color: inherit;
+  text-underline-offset: 3px;
+}
+.welcome p {
+  max-width: 62ch;
+  line-height: 1.55;
 }
 footer svg {
   width: 16px;

@@ -35,7 +35,11 @@
         <div class="welcome">
           <div>
             <h1>Your scan library</h1>
-            <p>Scan a document or pick up where you left off.</p>
+            <p>
+              Scan documents and books, edit pages and export PDFs. Connect
+              Google Drive to back up projects and continue editing on another
+              device.
+            </p>
             <div class="quick">
               <button class="primary" id="newScan">
                 <i data-lucide="plus"></i>New project
@@ -203,8 +207,14 @@
         </div>
       </div>
       <footer>
-        <i data-lucide="shield-check"></i>Scans stay on this device unless you
-        share them.
+        <i data-lucide="shield-check"></i>
+        <span
+          >Local autosave by default. Drive backup and sharing are
+          optional.</span
+        >
+        <a href="/privacy.html" target="_blank" rel="noopener"
+          >Privacy policy</a
+        >
       </footer>
     </main>
     <input hidden type="file" id="images" accept="image/*" multiple /><input
