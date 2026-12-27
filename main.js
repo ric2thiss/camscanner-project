@@ -143,12 +143,14 @@ function theme(t) {
 function fresh() {
   return { id: Date.now(), name: "Untitled scan", pages: [] };
 }
+const selectedPages = new Set();
 function load(p) {
   if (dirty && !confirm("Discard unsaved changes?")) return;
   $("home").hidden = true;
   $("studio").hidden = false;
   history.replaceState(null, "", "#editor");
   project = p;
+  selectedPages.clear();
   index = 0;
   dirty = false;
   modal.close();
@@ -573,8 +575,11 @@ async function render() {
     return;
   }
   pages.forEach((page, i) => {
+    const item = document.createElement("div");
+    item.className = "page-item";
+    list.append(item);
     const b = action(
-      list,
+      item,
       "Page " + (i + 1),
       () => {
         index = i;
@@ -584,16 +589,28 @@ async function render() {
     );
     b.innerHTML = '<img alt=""><small>' + (i + 1) + "</small>";
     b.firstChild.src = page.thumb || page.src;
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.title = "Select page " + (i + 1);
+    check.setAttribute("aria-label", check.title);
+    check.checked = selectedPages.has(page);
+    check.onchange = () => {
+      if (check.checked) selectedPages.add(page);
+      else selectedPages.delete(page);
+      check.blur();
+      updateScope();
+    };
+    item.append(check);
     if (i === index)
       requestAnimationFrame(() => {
         if (b.isConnected) {
           list.scrollTop =
-            b.offsetTop -
+            item.offsetTop -
             list.offsetTop -
             list.clientHeight / 2 +
             b.clientHeight / 2;
           list.scrollLeft =
-            b.offsetLeft -
+            item.offsetLeft -
             list.offsetLeft -
             list.clientWidth / 2 +
             b.clientWidth / 2;
@@ -643,6 +660,7 @@ async function render() {
   });
   tool("Delete page", "trash-2", () => {
     if (confirm("Delete this page?")) {
+      selectedPages.delete(p);
       pages.splice(index, 1);
       index = Math.max(0, Math.min(index, pages.length - 1));
       change();
@@ -653,6 +671,7 @@ async function render() {
       filters,
       s,
       () => {
+        if (selectedPages.size) return applyBatch({ filter: i });
         p.filter = i;
         change();
       },
@@ -664,10 +683,11 @@ async function render() {
   if (token !== revision) return;
   $("preview").append(c);
   enableZoom(c);
+  updateScope();
   cropBtn.disabled = false;
   adjust.disabled = false;
   thumbnail(p, c);
-  list.children[index].firstChild.src = p.thumb;
+  list.children[index].querySelector("img").src = p.thumb;
 }
 function thumbnail(p, c) {
   const thumb = canvas(
@@ -1159,6 +1179,7 @@ async function showHome() {
   if (dirty && !confirm("Return home and discard unsaved changes?")) return;
   dirty = false;
   project = fresh();
+  selectedPages.clear();
   revision++;
   $("studio").hidden = true;
   $("home").hidden = false;
@@ -1375,9 +1396,87 @@ $("exportBtn").onclick = () => {
   option("Page " + (index + 1) + " only · PDF", "one");
   option("Separate PDFs · ZIP", "zip");
 };
-async function applyEverywhere(settings) {
+function updateScope() {
+  if ($("zoom").hidden) return;
+  const bar = $("scope"),
+    n = selectedPages.size;
+  bar.hidden = false;
+  bar.replaceChildren();
+  bar.append(n ? n + " selected" : "Page " + (index + 1));
+  if (project.pages.length > 1) {
+    if (n < project.pages.length)
+      action(bar, "Select all", () => {
+        project.pages.forEach((p) => selectedPages.add(p));
+        render();
+      });
+    if (n)
+      action(bar, "Clear selection", () => {
+        selectedPages.clear();
+        render();
+      });
+    $("zoom").lastElementChild.hidden = !!n;
+  }
+  action(bar, "Compare", comparePage);
+  const targets = n ? [...selectedPages] : [current()];
+  Array.from($("filters").children).forEach((button, i) => {
+    button.classList.toggle(
+      "active",
+      targets.every((p) => p.filter === i),
+    );
+  });
+}
+async function comparePage() {
+  const token = revision;
+  const before = await processPage({
+    ...current(),
+    filter: 0,
+    adjustments: undefined,
+  });
+  if (token !== revision || $("zoom").hidden) return;
+  const after = canvas(before.width, before.height);
+  after.getContext("2d").drawImage($("preview").querySelector("canvas"), 0, 0);
+  popup("Compare · Page " + (index + 1));
+  const view = document.createElement("div");
+  view.className = "comparison";
+  view.style.setProperty("--ratio", before.width / before.height);
+  const slider = document.createElement("input");
+  slider.type = "range";
+  slider.value = 50;
+  slider.setAttribute("aria-label", "Before and after");
+  slider.oninput = () => {
+    view.style.setProperty("--split", slider.value + "%");
+    slider.setAttribute(
+      "aria-valuetext",
+      slider.value + "% before, " + (100 - slider.value) + "% after",
+    );
+  };
+  slider.oninput();
+  view.append(after, before);
+  const labels = document.createElement("div");
+  labels.className = "compare-labels";
+  labels.append(
+    "Before",
+    Object.assign(document.createElement("span"), { textContent: "After" }),
+  );
+  modal.append(labels, view, slider);
+  modal.addEventListener(
+    "close",
+    () => {
+      before.width = after.width = 0;
+      labels.remove();
+      view.remove();
+      slider.remove();
+    },
+    { once: true },
+  );
+  slider.focus();
+}
+async function applyBatch(settings) {
   const owner = project;
-  const pending = owner.pages.map((page) => ({ ...page, ...settings }));
+  const targets = owner.pages.filter(
+    (p) => !selectedPages.size || selectedPages.has(p),
+  );
+  const pending = targets.map((page) => ({ ...page, ...settings }));
   popup("Updating pages");
   const status = document.createElement("p");
   modal.append(status);
@@ -1391,13 +1490,21 @@ async function applyEverywhere(settings) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   if (!modal.open || !status.isConnected || owner !== project) return;
-  project.pages = pending;
+  pending.forEach((page, i) => Object.assign(targets[i], page));
+  if (selectedPages.size && !selectedPages.has(current()))
+    index = owner.pages.indexOf(targets[0]);
   modal.close();
   change();
-  notify("Applied to all " + pending.length + " pages");
+  notify(
+    "Updated " + pending.length + (pending.length === 1 ? " page" : " pages"),
+  );
 }
 async function adjustTones() {
-  const page = current(),
+  const n = selectedPages.size;
+  const page =
+      n && !selectedPages.has(current())
+        ? project.pages.find((p) => selectedPages.has(p))
+        : current(),
     token = revision;
   const raw = await processPage(
     { ...page, filter: 0, adjustments: undefined },
@@ -1416,7 +1523,8 @@ async function adjustTones() {
   body.append(photo, panel);
   modal.append(body);
   const summary = document.createElement("p");
-  summary.textContent = "Page " + (index + 1) + " · " + presets[page.filter];
+  summary.textContent =
+    "Page " + (project.pages.indexOf(page) + 1) + " · " + presets[page.filter];
   panel.append(summary);
   let frame;
   const settings = {};
@@ -1458,8 +1566,9 @@ async function adjustTones() {
   );
   if (project.pages.length > 1) {
     const note = document.createElement("p");
-    note.textContent =
-      "Applying these sliders to all pages replaces their slider values and keeps their filters.";
+    note.textContent = n
+      ? "Only selected pages will receive these slider values. Each keeps its filter."
+      : "Applying these sliders to all pages replaces their slider values and keeps their filters.";
     note.style.fontSize = "13px";
     modal.append(note);
   }
@@ -1469,11 +1578,20 @@ async function adjustTones() {
   const values = () =>
     Object.values(settings).some(Boolean) ? { ...settings } : undefined;
   action(actions, "Cancel", () => modal.close());
+  if (n) {
+    action(
+      actions,
+      "Apply to selected (" + n + ")",
+      () => applyBatch({ adjustments: values() }),
+      "primary",
+    );
+    return;
+  }
   if (project.pages.length > 1)
     action(
       actions,
       "Apply to all pages",
-      () => applyEverywhere({ adjustments: values() }),
+      () => applyBatch({ adjustments: values() }),
       "outline",
     );
   action(
@@ -1489,6 +1607,8 @@ async function adjustTones() {
 }
 let zoomObserver;
 function clearZoom() {
+  $("scope").hidden = true;
+  $("scope").replaceChildren();
   zoomObserver?.disconnect();
   $("zoom").hidden = true;
   $("zoom").replaceChildren();
@@ -1537,7 +1657,7 @@ function enableZoom(c) {
       action(
         modal,
         "Apply to all pages",
-        () => applyEverywhere({ filter: page.filter }),
+        () => applyBatch({ filter: page.filter }),
         "primary",
       );
       action(modal, "Cancel", () => modal.close(), "outline");
@@ -1601,6 +1721,9 @@ window.addEventListener("hashchange", openLink);
 openLink();
 
 const keys = {
+  Compare: "V",
+  "Select all": "L",
+  "Clear selection": "Q",
   Adjust: "T",
   "Apply filter to all": "F",
   "Keyboard shortcuts": "?",
