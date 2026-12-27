@@ -1,4 +1,7 @@
 import {
+  Keyboard,
+  ZoomIn,
+  ZoomOut,
   Share2,
   createIcons,
   ScanLine,
@@ -28,6 +31,9 @@ import {
 } from "lucide";
 import { zipSync } from "fflate";
 const icons = {
+  Keyboard,
+  ZoomIn,
+  ZoomOut,
   Share2,
   ScanLine,
   FolderOpen,
@@ -58,7 +64,14 @@ const $ = (id) => document.getElementById(id),
   icon = (k) => '<i data-lucide="' + k + '"></i>',
   paint = () => createIcons({ icons });
 const modal = $("modal"),
-  presets = ["Original", "Enhance", "Grayscale", "B&W"];
+  presets = [
+    "Original",
+    "Enhance",
+    "Grayscale",
+    "B&W",
+    "White paper",
+    "Sharpen",
+  ];
 let project,
   index = 0,
   revision = 0,
@@ -132,6 +145,9 @@ function fresh() {
 }
 function load(p) {
   if (dirty && !confirm("Discard unsaved changes?")) return;
+  $("home").hidden = true;
+  $("studio").hidden = false;
+  history.replaceState(null, "", "#editor");
   project = p;
   index = 0;
   dirty = false;
@@ -189,25 +205,10 @@ async function processPage(p) {
   ctx.translate(c.width / 2, c.height / 2);
   ctx.rotate((p.turn * Math.PI) / 2);
   ctx.drawImage(im, x, y, w, h, -w / 2, -h / 2, w, h);
-  if (p.filter) {
-    const pixels = ctx.getImageData(0, 0, c.width, c.height),
-      d = pixels.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      for (let j = i; j < i + 3; j++)
-        d[j] =
-          p.filter === 1
-            ? (d[j] - 100) * 1.38 + 110
-            : p.filter === 2
-              ? l
-              : l > 152
-                ? 255
-                : 0;
-    }
-    ctx.putImageData(pixels, 0, 0);
-  }
+  if (p.filter) enhance(ctx, c.width, c.height, p.filter);
   return c;
 }
+import { enhance } from "./filters.js";
 import { detect, straighten, edgeCurve } from "./scanner.js";
 import { reviewSpine, renderLeaf } from "./spread.js";
 let bookImport = false;
@@ -270,6 +271,7 @@ async function add(source, w, h, expected, book = false) {
   return !!edges;
 }
 async function ingest(files, book = false) {
+  if (!$("home").hidden) load(fresh());
   for (const f of files) {
     const url = URL.createObjectURL(f);
     try {
@@ -546,6 +548,7 @@ async function camera(startBook = false) {
 $("camera").onclick = () => camera();
 $("openBook").onclick = () => camera(true);
 async function render() {
+  clearZoom();
   const token = ++revision,
     list = $("pages"),
     pages = project.pages,
@@ -655,6 +658,7 @@ async function render() {
   const c = await processPage(p);
   if (token !== revision) return;
   $("preview").append(c);
+  enableZoom(c);
   cropBtn.disabled = false;
   adjust.disabled = false;
   thumbnail(p, c);
@@ -669,6 +673,7 @@ function thumbnail(p, c) {
   p.thumb = thumb.toDataURL("image/jpeg");
 }
 async function adjustCorners(p) {
+  clearZoom();
   const token = ++revision,
     original = p.original || p.src;
   const im = await decode(original);
@@ -1020,6 +1025,7 @@ async function adjustCorners(p) {
   rebuild();
 }
 function crop(p, c) {
+  clearZoom();
   const tools = $("toolbar");
   tools.replaceChildren();
   $("filters").replaceChildren();
@@ -1112,6 +1118,7 @@ $("save").onclick = () => {
     "Save in this browser",
     async () => {
       const token = revision;
+      project.updated = Date.now();
       await db("put", project);
       if (revision === token) dirty = false;
       modal.close();
@@ -1138,41 +1145,86 @@ $("save").onclick = () => {
     "Clearing site data removes browser saves. Download a project for backup or to continue on another device.";
   modal.append(note);
 };
-$("library").onclick = async () => {
-  popup("My scans");
-  action(modal, "New scan", () => load(fresh()), "primary");
-  action(modal, "Open project file", () => $("file").click(), "outline");
+$("library").onclick = showHome;
+$("newScan").onclick = () => load(fresh());
+$("importProject").onclick = () => $("file").click();
+$("receive").onclick = () => sharing();
+$("homeArt").append(document.querySelector(".art").cloneNode(true));
+async function showHome() {
+  if (dirty && !confirm("Return home and discard unsaved changes?")) return;
+  dirty = false;
+  project = fresh();
+  revision++;
+  $("studio").hidden = true;
+  $("home").hidden = false;
+  if (!location.hash.startsWith("#receive="))
+    history.replaceState(null, "", location.pathname);
+  const list = $("saved");
+  list.textContent = "Loading projects…";
+  $("search").value = "";
   try {
-    const saved = await db("getAll");
-    if (!saved.length) modal.append("No scans saved in this browser yet.");
-    saved.reverse().forEach((p) => {
-      const row = document.createElement("div");
-      row.className = "row";
-      action(
-        row,
-        p.name + " (" + p.pages.length + ")",
-        () => load(p),
-        "outline grow",
-      );
-      action(
-        row,
-        "Delete saved scan",
-        async () => {
-          if (confirm("Remove this saved copy?")) {
-            await db("delete", p.id);
-            row.remove();
-          }
-        },
-        "icon",
-        "trash-2",
-      );
-      modal.append(row);
-    });
-    paint();
+    const saved = (await db("getAll")).sort(
+      (a, b) => (b.updated || b.id) - (a.updated || a.id),
+    );
+    function display() {
+      list.replaceChildren();
+      for (const p of saved.filter((p) =>
+        p.name.toLowerCase().includes($("search").value.trim().toLowerCase()),
+      )) {
+        const row = document.createElement("div");
+        row.className = "saved-item";
+        const open = action(row, p.name, () => load(p), "saved-open");
+        open.replaceChildren();
+        if (p.pages.length) {
+          const img = document.createElement("img");
+          img.alt = "";
+          img.src = p.pages[0].thumb || p.pages[0].src;
+          open.append(img);
+        } else open.innerHTML = icon("files");
+        const title = document.createElement("span");
+        title.textContent = p.name;
+        const details = document.createElement("p");
+        details.textContent =
+          p.pages.length +
+          (p.pages.length === 1 ? " page" : " pages") +
+          " · " +
+          new Date(p.updated || p.id).toLocaleDateString();
+        title.append(details);
+        open.append(title);
+        action(
+          row,
+          "Delete saved scan",
+          async () => {
+            if (confirm("Delete " + p.name + " from this browser?")) {
+              await db("delete", p.id);
+              saved.splice(saved.indexOf(p), 1);
+              display();
+            }
+          },
+          "icon",
+          "trash-2",
+        );
+        list.append(row);
+      }
+      if (!list.children.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-shelf";
+        empty.innerHTML =
+          icon("folder-open") +
+          (saved.length
+            ? "<h3>No matching projects</h3><p>Try another project name.</p>"
+            : "<h3>No saved projects yet</h3><p>Choose Save in this browser while editing to find your scans here.</p>");
+        list.append(empty);
+      }
+      paint();
+    }
+    $("search").oninput = display;
+    display();
   } catch {
-    modal.append("Browser storage unavailable. Use project files instead.");
+    list.textContent =
+      "Browser storage unavailable. You can still import and download project files.";
   }
-};
+}
 $("open").onclick = () => $("file").click();
 $("file").onchange = async (e) => {
   const f = e.target.files[0];
@@ -1185,7 +1237,8 @@ $("file").onchange = async (e) => {
       if (
         !/^data:image\/jpeg;base64,/.test(page.src) ||
         ![0, 1, 2, 3].includes(page.turn) ||
-        ![0, 1, 2, 3].includes(page.filter)
+        !Number.isInteger(page.filter) ||
+        !presets[page.filter]
       )
         throw Error();
       delete page.thumb;
@@ -1300,11 +1353,82 @@ $("exportBtn").onclick = () => {
   option("Page " + (index + 1) + " only · PDF", "one");
   option("Separate PDFs · ZIP", "zip");
 };
+let zoomObserver;
+function clearZoom() {
+  zoomObserver?.disconnect();
+  $("zoom").hidden = true;
+  $("zoom").replaceChildren();
+  $("preview").classList.remove("reading");
+  const c = $("preview").querySelector("canvas");
+  if (c) {
+    c.style.width = "";
+    c.style.height = "";
+    c.onpointerdown = c.onpointermove = c.ondblclick = null;
+  }
+}
+function enableZoom(c) {
+  const area = $("preview"),
+    bar = $("zoom");
+  area.classList.add("reading");
+  bar.hidden = false;
+  let level = 1;
+  const minus = action(
+    bar,
+    "Zoom out",
+    () => set(level / 1.25),
+    "icon",
+    "zoom-out",
+  );
+  const fit = action(bar, "Fit page", () => set(1));
+  const plus = action(
+    bar,
+    "Zoom in",
+    () => set(level * 1.25),
+    "icon",
+    "zoom-in",
+  );
+  function set(value) {
+    const x = (area.scrollLeft + area.clientWidth / 2) / area.scrollWidth,
+      y = (area.scrollTop + area.clientHeight / 2) / area.scrollHeight;
+    level = Math.min(8, Math.max(0.5, value));
+    const scale =
+      level *
+      Math.min(
+        (area.clientWidth - 36) / c.width,
+        (area.clientHeight - 36) / c.height,
+      );
+    c.style.width = c.width * scale + "px";
+    c.style.height = c.height * scale + "px";
+    fit.textContent = level === 1 ? "Fit page" : Math.round(100 * level) + "%";
+    minus.disabled = level <= 0.5;
+    plus.disabled = level >= 8;
+    area.scrollLeft = x * area.scrollWidth - area.clientWidth / 2;
+    area.scrollTop = y * area.scrollHeight - area.clientHeight / 2;
+  }
+  let drag;
+  c.onpointerdown = (e) => {
+    c.setPointerCapture(e.pointerId);
+    drag = [e.clientX + area.scrollLeft, e.clientY + area.scrollTop];
+  };
+  c.onpointermove = (e) => {
+    if (drag && c.hasPointerCapture(e.pointerId)) {
+      area.scrollLeft = drag[0] - e.clientX;
+      area.scrollTop = drag[1] - e.clientY;
+    }
+  };
+  c.ondblclick = () => set(level === 1 ? 2 : 1);
+  zoomObserver = new ResizeObserver(() => set(level));
+  zoomObserver.observe(area);
+  set(1);
+  paint();
+}
 theme("Luminous Blue");
 try {
   if (localStorage.theme) theme(localStorage.theme);
 } catch {}
-load(fresh());
+project = fresh();
+if (location.hash === "#editor") load(project);
+else showHome();
 
 async function sharing(code) {
   const { share } = await import("./share.js");
@@ -1320,3 +1444,141 @@ function openLink() {
 }
 window.addEventListener("hashchange", openLink);
 openLink();
+
+const keys = {
+  "Keyboard shortcuts": "?",
+  "My scans": "H",
+  "New project": "N",
+  "Import .wavescan": "O",
+  "Open project": "O",
+  "Open shared scan": "S",
+  "Share or receive": "S",
+  Save: "Ctrl+S",
+  Export: "E",
+  "Rename project": "F2",
+  "Add pages": "A",
+  "Add a page": "A",
+  "Open camera": "C",
+  "Scan next page": "C",
+  "Scan open book": "B",
+  "Import images": "I",
+  "Move earlier": "[",
+  "Move later": "]",
+  Rotate: "R",
+  Crop: "X",
+  "Adjust corners": "D",
+  "Reset page": "U",
+  "Delete page": "Delete",
+  "Zoom out": "-",
+  "Zoom in": "+",
+  "Fit page": "0",
+  "Apply corners": "Enter",
+  "Apply crop": "Enter",
+  Cancel: "Escape",
+  "Bend edges": "B",
+  "Remove point": "Delete",
+  "Capture page": "Space",
+  "Split pages": "Enter",
+  ...Object.fromEntries(presets.map((name, i) => [name, String(i + 1)])),
+};
+$("rename").title = "Rename project";
+for (const button of document.querySelectorAll("button"))
+  if (!button.title) button.title = button.textContent.trim();
+const labelOf = (b) =>
+  b.title || b.getAttribute("aria-label") || b.textContent.trim();
+const tip = document.createElement("div");
+tip.id = "tip";
+tip.hidden = true;
+document.body.append(tip);
+function hideTip() {
+  tip.hidden = true;
+}
+document.addEventListener("pointerover", (e) => {
+  const button = e.target.closest("button");
+  if (!button || e.pointerType === "touch") return;
+  const name = labelOf(button),
+    key = keys[name];
+  (button.closest("dialog") || document.body).append(tip);
+  tip.textContent = name + (key ? "  ·  " + key : "");
+  tip.hidden = false;
+  const rect = button.getBoundingClientRect();
+  tip.style.left =
+    Math.max(
+      5,
+      Math.min(
+        innerWidth - tip.offsetWidth - 5,
+        rect.left + (rect.width - tip.offsetWidth) / 2,
+      ),
+    ) + "px";
+  tip.style.top =
+    (rect.top > 52 ? rect.top - tip.offsetHeight - 6 : rect.bottom + 6) + "px";
+});
+for (const event of ["pointerout", "pointerdown", "keydown", "scroll"])
+  document.addEventListener(event, hideTip, true);
+$("help").onclick = () => {
+  popup("Keyboard shortcuts");
+  for (const [label, key] of Object.entries({
+    ...keys,
+    "Previous / next page": "← / →",
+    "Nudge a corner": "Arrow keys",
+    "Nudge 10 pixels": "Shift + arrows",
+  })) {
+    const row = document.createElement("div");
+    row.className = "keyrow";
+    row.textContent = label;
+    const k = document.createElement("kbd");
+    k.textContent = key;
+    row.append(k);
+    modal.append(row);
+  }
+};
+window.addEventListener("keydown", (e) => {
+  if (
+    e.defaultPrevented ||
+    e.target.matches("textarea,input,select,[contenteditable]") ||
+    e.altKey ||
+    e.repeat
+  )
+    return;
+  const dialog =
+    document.querySelector(".spine-review[open]") ||
+    document.querySelector("dialog[open]");
+  if (dialog && e.key === "Escape") return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() !== "s") return;
+  if (
+    !dialog &&
+    $("home").hidden &&
+    current() &&
+    !$("zoom").hidden &&
+    ["ArrowLeft", "ArrowRight"].includes(e.key)
+  ) {
+    e.preventDefault();
+    index = Math.max(
+      0,
+      Math.min(
+        project.pages.length - 1,
+        index + (e.key === "ArrowLeft" ? -1 : 1),
+      ),
+    );
+    render();
+    return;
+  }
+  if (e.key === "Enter" && e.target.closest("button")) return;
+  const key =
+    e.ctrlKey || e.metaKey
+      ? "Ctrl+S"
+      : e.key === " "
+        ? "Space"
+        : e.key === "="
+          ? "+"
+          : e.key.length === 1
+            ? e.key.toUpperCase()
+            : e.key;
+  const button = [...(dialog || document).querySelectorAll("button")].find(
+    (b) => b.getClientRects().length && !b.disabled && keys[labelOf(b)] === key,
+  );
+  if (button) {
+    e.preventDefault();
+    button.click();
+  }
+});

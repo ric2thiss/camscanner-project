@@ -88,6 +88,7 @@ for (const engine of [chromium, webkit]) {
     assert(result.dark < 10 && Math.abs(result.width - 660) < 10);
     if (engine === chromium) {
       p.setDefaultTimeout(6000);
+      await p.click("#newScan");
       await p.click("#camera");
       await p.waitForSelector("text=Edges detected");
       await p.waitForSelector("dialog", { state: "hidden" });

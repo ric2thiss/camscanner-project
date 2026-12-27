@@ -43,11 +43,11 @@ try {
   await p.mouse.up();
   await click("text=Apply crop");
   await click("#save");
-  await click("text=Save in this browser");
+  await p.getByRole("button", { name: "Save in this browser" }).click();
   await p.waitForSelector("#toast");
   await p.reload();
   await click("#library");
-  await click("text=Untitled scan (2)");
+  await click(".saved-open");
   async function file(selector) {
     if (selector) await click(selector);
     const d = p.waitForEvent("download");

@@ -8,6 +8,7 @@ for (const engine of [chromium, webkit]) {
     });
     page.setDefaultTimeout(8000);
     await page.goto("http://localhost:5173");
+    await page.click("#newScan");
     const data = await page.evaluate(() => {
       const c = document.createElement("canvas");
       c.width = 1200;

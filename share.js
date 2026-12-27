@@ -93,7 +93,12 @@ export function share(options) {
     const count = Math.ceil(bytes.length / chunkSize);
     status.textContent =
       "Uploading encrypted copy… Keep this window open until the link appears.";
-    await request("create", { id, owner, count });
+    await request("create", {
+      id,
+      owner,
+      count,
+      duration: Number(duration.value),
+    });
     let next = 0,
       done = 0;
     async function upload() {
@@ -111,12 +116,18 @@ export function share(options) {
       }
     }
     await Promise.all([upload(), upload(), upload()]);
-    const { expires, remaining } = await request("publish", { id, owner });
+    const { expires, remaining, durable } = await request("publish", {
+      id,
+      owner,
+    });
     if (signal.aborted) return;
     status.textContent =
       "Ready. You can close WaveScan or lock your phone. Anyone with this link or code can open a copy until " +
-      new Date(expires).toLocaleTimeString() +
-      ".";
+      new Date(expires).toLocaleString() +
+      "." +
+      (durable
+        ? ""
+        : " Temporary cache space is limited. Save a copy promptly in case the link becomes unavailable early.");
     const pretty = secret.match(/.{4}/g).join("-");
     note(pretty).className = "transfer-code";
     const link = location.origin + location.pathname + "#receive=" + secret;
@@ -127,6 +138,27 @@ export function share(options) {
     field.setAttribute("aria-label", "Share link");
     field.onclick = () => field.select();
     modal.append(field);
+    const email = document.createElement("a");
+    email.className = "outline email";
+    email.title = "Open an email draft";
+    email.textContent = "Share via email";
+    const message = [
+      "Open my WaveScan project",
+      link,
+      "",
+      "Or enter this code in WaveScan",
+      pretty,
+      "",
+      "This link expires " +
+        new Date(expires).toUTCString() +
+        ". Anyone with the link can download a copy.",
+    ].join("\r\n");
+    email.href =
+      "mailto:?subject=" +
+      encodeURIComponent("WaveScan · " + project.name) +
+      "&body=" +
+      encodeURIComponent(message);
+    modal.append(email);
     for (const [label, value] of [
       ["Copy link", link],
       ["Copy code", pretty],
@@ -234,10 +266,21 @@ export function share(options) {
     }
   }
   popup("Share or receive");
+  const duration = document.createElement("select");
   if (project.pages.length) {
     note(
-      "Upload an encrypted copy of the project name and visible pages for 10 minutes. Anyone with the link can save it. Original photos and edit history stay here.",
+      "Anyone with the link can save the visible pages. The encrypted copy expires automatically and may be removed earlier if the cache fills up.",
     );
+    duration.className = "outline";
+    duration.setAttribute("aria-label", "Link lifetime");
+    for (const [label, seconds] of [
+      ["10 minutes", 600],
+      ["30 minutes", 1800],
+      ["1 hour", 3600],
+      ["24 hours", 86400],
+    ])
+      duration.add(new Option("Expires in " + label, seconds));
+    modal.append(duration);
     action(modal, "Create share link", () => send().catch(fail), "primary");
   }
   note("Paste a link or enter a code from another device.");

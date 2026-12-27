@@ -27,11 +27,18 @@ try {
     () => document.querySelector("#count").innerText === "2",
   );
   await sender.click("#share");
+  await sender.getByLabel("Link lifetime").selectOption("86400");
   await sender.getByText("Create share link").click();
   const link = await sender
     .getByLabel("Share link", { exact: true })
     .inputValue();
   const code = await sender.locator(".transfer-code").innerText();
+  const mail = decodeURIComponent(
+    await sender.locator("a.email").getAttribute("href"),
+  );
+  assert(
+    mail.startsWith("mailto:") && mail.includes(code) && mail.includes(link),
+  );
   await sender.close();
   await receiver.goto(link);
   await receiver.waitForFunction(
@@ -39,7 +46,7 @@ try {
   );
   await receiver.goto(url);
   await receiver.reload();
-  await receiver.click("#share");
+  await receiver.click("#receive");
   await receiver.getByLabel("Share code").fill(code);
   await receiver.getByText("Open shared project").click();
   await receiver.waitForFunction(

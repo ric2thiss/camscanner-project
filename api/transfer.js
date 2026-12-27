@@ -33,7 +33,9 @@ export default async function transfer(req, res) {
         ? createHash("sha256").update(owner).digest("hex")
         : null;
     if (op === "create") {
+      const duration = body.duration ?? 600;
       if (
+        ![600, 1800, 3600, 86400].includes(duration) ||
         meta ||
         !digest ||
         !Number.isInteger(count) ||
@@ -43,12 +45,17 @@ export default async function transfer(req, res) {
         return reply(400);
       await cache.set(
         id,
-        { digest, count, expires: now + 600000, ready: false },
+        { digest, count, duration, expires: now + 600000, ready: false },
         { ttl: 600 },
       );
       return reply(200);
     }
-    if (!meta || meta.expires <= now) return reply(404);
+    if (!meta) return reply(404);
+    if (meta.expires <= now) {
+      await cache.delete(id);
+      await cache.expireTag(id);
+      return reply(404);
+    }
     const { expires } = meta;
     const ttl = Math.ceil((expires - now) / 1000);
     const part = Number.isInteger(index) && index >= 0 && index < meta.count;
@@ -78,9 +85,34 @@ export default async function transfer(req, res) {
       return reply(200);
     }
     if (op === "publish") {
-      await cache.set(id, { ...meta, ready: true }, { ttl });
+      // The selected lifetime begins after upload. Incomplete uploads have a
+      // separate ten-minute limit. Give every part the same final deadline.
+      const deadline = Date.now() + (meta.duration ?? 600) * 1000;
+      const untilDeadline = () =>
+        Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+      let next = 0;
+      async function publishParts() {
+        while (next < meta.count) {
+          const partKey = id + "-" + next++;
+          const chunk = await cache.get(partKey);
+          if (!chunk) throw Error("Missing part");
+          await cache.set(partKey, chunk, { ttl: untilDeadline(), tags: [id] });
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(meta.count, 4) }, publishParts),
+      );
+      await cache.set(
+        id,
+        { ...meta, expires: deadline, ready: true },
+        { ttl: untilDeadline() },
+      );
       if (!(await cache.get(id))?.ready) return reply(503);
-      return reply(200, { expires, remaining: expires - Date.now() });
+      return reply(200, {
+        expires: deadline,
+        remaining: deadline - Date.now(),
+        durable: false,
+      });
     }
     return reply(400);
   } catch {
