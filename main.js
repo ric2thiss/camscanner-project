@@ -1,4 +1,7 @@
 import {
+  LayoutGrid,
+  FileText,
+  Signature,
   Cloud,
   Redo2,
   GripVertical,
@@ -45,6 +48,9 @@ import { reviewSpine, renderLeaf } from "./spread.js";
 import { archive, unpack, db, listProjects } from "./autosave.js";
 import * as drive from "./drive.js";
 const icons = {
+  LayoutGrid,
+  FileText,
+  Signature,
   Cloud,
   Redo2,
   GripVertical,
